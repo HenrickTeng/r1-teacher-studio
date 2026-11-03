@@ -74,6 +74,7 @@ function paintState(data, light = false) {
   if (!data) return;
   $("reply").textContent = data.reply || "";
   $("error").textContent = data.error || "";
+  if (!state.switching && data.mode) state.armed = data.mode === "idle" ? null : data.mode;
   $("mode-chip").textContent = state.armed ? FEATURE_NAMES[state.armed] : "未开启";
   $("hw-chip").textContent = data.hardware
     ? (data.robot_ready === false ? "连接中" : "真机")
@@ -322,7 +323,7 @@ function paintTeleopHud() {
 async function sendTeleop() {
   if (state.armed !== "teleop") return;
   if (state.teleopBusy) {
-    if (!currentKeys().length) state.teleopAgain = true;
+    state.teleopAgain = true;
     return;
   }
   state.teleopBusy = true;
@@ -785,6 +786,14 @@ $("skill-steps").onclick = (event) => {
   renderSkillSteps();
 };
 $("skill-run").onclick = async () => {
+  if (!skillSteps.length) {
+    $("error").textContent = "还没有技能步骤。请先导入技能包。";
+    return;
+  }
+  if (state.armed !== "skills") {
+    await startFeature("skills");
+    if (state.armed !== "skills") return;
+  }
   paintState(await api("/api/skill/run", { workflow: skillSteps }));
 };
 $("skill-export").onclick = async () => {
@@ -803,6 +812,23 @@ $("skill-export").onclick = async () => {
   link.href = URL.createObjectURL(blob);
   link.download = `${$("skill-title").value || "skill"}.zip`;
   link.click();
+};
+if ($("upload-skill")) $("upload-skill").onchange = async (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  const data = await api("/api/skill/import", { zip_base64: btoa(binary) });
+  paintState(data);
+  if (!data.ok || !data.workflow) return;
+  $("skill-title").value = data.title || "";
+  skillSteps.splice(0, skillSteps.length, ...data.workflow);
+  renderSkillSteps();
+  if (data.motions) renderMotionLibrary(data.motions);
 };
 $("python-run").onclick = async () => {
   paintState(await api("/api/python/run", { source: $("python-source").value }));

@@ -54,7 +54,7 @@
       </div>
       <section id="panel-teleop" class="panel hidden">
         <h2>键盘遥控</h2>
-        <p class="hint">点「开始」后请<strong>再点一下 QWEASD 任一格子</strong>，浏览器才会接收键盘（切走网页再切回来，也是为了重新点进这一页）。不要点在下面课堂助手的打字框里。W/S 前后，A/D 横移，Q/E 转向。空格停下。</p>
+        <p class="hint">先点「开始键盘遥控」，再点一下 W 或页面上的 W 格子。松手也不会马上取消，这一步会走完再停。不要把光标留在下面的打字框里。W/S 前后，A/D 横移，Q/E 转向。空格停下。</p>
         <p>
           <button type="button" id="start-teleop">开始键盘遥控</button>
           <button type="button" id="stop-teleop" class="ghost">结束键盘遥控</button>
@@ -161,7 +161,7 @@
       </section>
       <section id="panel-skills" class="panel hidden">
         <h2>动作库与技能</h2>
-        <p class="hint">和课程平台同一套数据：关键帧是 R1 双臂 10 个关节；导出 JSON 为 <code>r1-arm-imitate-mirror/v1</code>。技能包是 <code>eduplatform-skillpack/v3</code>，可以调用已保存的动作组。真机不执行坐下和蹲下。肘关节按平台模型角度保存，播放时再换成真机指令。</p>
+        <p class="hint">和课程平台同一套数据：关键帧是 R1 双臂 10 个关节；导出 JSON 为 <code>r1-arm-imitate-mirror/v1</code>。技能包是 <code>eduplatform-skillpack/v4</code>（也接受 v3），可以调用已保存的动作组。导入后点「运行技能」才会发给机器人。真机不执行坐下和蹲下。肘关节按平台模型角度保存，播放时再换成真机指令。</p>
         <p>
           <button type="button" id="start-skills">开始技能</button>
           <button type="button" id="stop-skills" class="ghost">结束技能</button>
@@ -191,6 +191,7 @@
           <button type="button" id="skill-wait" class="ghost">加等待</button>
           <button type="button" id="skill-run">运行技能</button>
           <button type="button" id="skill-export" class="ghost">导出技能包</button>
+          <label class="ghost file">导入技能包<input id="upload-skill" type="file" accept=".zip,application/zip" /></label>
         </div>
         <ol id="skill-steps"></ol>
         <h3>具身 Python</h3>

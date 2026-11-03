@@ -9,7 +9,7 @@ from r1_agent.executor import SimulatedBackend
 from r1_studio.camera import FrameSource
 from r1_studio.motion_library import export_motion, import_motion, save_library, load_library
 from r1_studio.session import StudioSession
-from r1_studio.skillpack import SkillError, build_skill_zip, compile_python, expand_workflow
+from r1_studio.skillpack import SkillError, build_skill_zip, compile_python, expand_workflow, load_skill_zip
 
 
 def _frame(interval: float) -> dict:
@@ -56,13 +56,31 @@ def test_library_file_and_skill_zip(tmp_path):
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
         skill = json.loads(archive.read("skill.json"))
         action = json.loads(archive.read("actions/wave_custom.json"))
-    assert skill["schema_version"] == "eduplatform-skillpack/v3"
+        assert "SKILL.md" in archive.namelist()
+    assert skill["schema_version"] == "eduplatform-skillpack/v4"
+    loaded = load_skill_zip(blob)
+    assert loaded["workflow"][1]["id"] == "wave_custom"
+    assert loaded["workflow"][1]["label"] == "自定义挥手"
     assert action["schema_version"] == "r1-arm-imitate-mirror/v1"
     try:
         expand_workflow([{"kind": "action", "id": "sit", "amount": 1, "source": "builtin"}], {}, catalog)
         assert False
     except SkillError:
         pass
+
+
+def test_skill_turn_keeps_velocity_args():
+    catalog = load_catalog()
+    planned = expand_workflow(
+        [{"kind": "action", "id": "turn_left", "amount": 90, "source": "builtin"}],
+        {},
+        catalog,
+    )
+    action = planned[0]["action"]
+    assert action.kind == "turn"
+    assert action.name == "turn_left"
+    assert action.args["omega"] == 1.0
+    assert action.args["duration"] == 1.571
 
 
 def test_python_and_session_playback(tmp_path):
@@ -85,3 +103,39 @@ def test_python_and_session_playback(tmp_path):
     result = session.play_motion_group("wave_custom")
     assert result["ok"] is True
     assert any(line.startswith("TRACK") for line in session.backend.events)
+    session.backend.events.clear()
+    pack = build_skill_zip(
+        pack_id="sp_import",
+        title="迎宾",
+        description="挥手",
+        workflow=[{"kind": "action", "id": "wave", "amount": 2, "source": "builtin"}],
+        groups={},
+    )
+    imported = session.import_skill_pack(pack)
+    assert imported["ok"] is True
+    assert imported["title"] == "迎宾"
+    assert imported["workflow"][0]["label"] == "招手"
+    assert session.backend.events == []
+
+
+def test_run_skill_starts_from_idle(tmp_path):
+    session = StudioSession(
+        backend=SimulatedBackend(),
+        camera=FrameSource(None),
+        hardware=False,
+        groups_path=tmp_path / "custom_groups.json",
+    )
+    assert session.mode == "idle"
+    result = session.run_skill(
+        [
+            {"kind": "action", "id": "walk_forward", "amount": 1, "source": "builtin"},
+            {"kind": "action", "id": "wave", "amount": 1, "source": "builtin"},
+        ]
+    )
+    assert result["ok"] is True
+    assert session.mode == "skills"
+    assert any(item.startswith("MOVE") for item in session.backend.events)
+    assert any(item.startswith("ARM wave_right") for item in session.backend.events)
+    empty = session.run_skill([])
+    assert empty["ok"] is False
+    assert "导入" in empty["error"]

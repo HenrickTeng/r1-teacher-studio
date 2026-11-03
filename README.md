@@ -2,7 +2,7 @@
 
 关键词：Unitree R1、宇树 R1 EDU、人形机器人、humanoid robot、具身智能、embodied AI、教师控制台、teacher console、r1-teacher-studio、CycloneDDS、arm_sdk、MediaPipe、手势识别、动作模仿、关键帧、动作库、技能包、skill pack、r1-arm-imitate-mirror、eduplatform-skillpack、双目相机、stereo vision、近距迎宾、DeepSeek、图形化编程
 
-教师笔记本上的课堂控制台，用来指挥 Unitree R1 EDU：白名单命名动作、键盘和手势、校园识物、图形化程序、语音问答、原地近距迎宾、上肢动作模仿，以及与课程平台同一格式的关键帧动作库和技能包。机器人不接入教学平台公网。网页只监听 `127.0.0.1`。动作组文件是 `r1-arm-imitate-mirror/v1`，技能包是 `eduplatform-skillpack/v3`。
+教师笔记本上的课堂控制台，用来指挥 Unitree R1 EDU：白名单命名动作、键盘和手势、校园识物、图形化程序、语音问答、原地近距迎宾、上肢动作模仿，以及与课程平台同一格式的关键帧动作库和技能包。机器人不接入教学平台公网。网页只监听 `127.0.0.1`。动作组文件是 `r1-arm-imitate-mirror/v1`，技能包是 `eduplatform-skillpack/v4`（导入仍接受 v3）。
 
 这是实验室代码。真机各项还没有按 [docs/实验室测试清单.md](docs/实验室测试清单.md) 整项跑通。连真机时遥控器急停拿在手里。
 

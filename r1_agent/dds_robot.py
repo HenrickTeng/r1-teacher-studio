@@ -231,7 +231,7 @@ class DdsRobot:
             t0 = time.time()
             print("正在初始化行走客户端…", flush=True)
             loco = LocoClient()
-            loco.SetTimeout(2.0)
+            loco.SetTimeout(10.0)
             loco.Init()
             self._loco = loco
             print(f"行走客户端就绪 {time.time() - t0:.1f}s", flush=True)
@@ -415,17 +415,29 @@ class DdsRobot:
             if not _loco_issued(stop):
                 raise RuntimeError(f"StopMove failed with code {stop}")
             return
-        fsm = self._fsm_id(block=False)
+        fsm = self._fsm_id(block=True)
         self._need_walk(fsm)
         self.drive(vx, vy, omega, duration)
-        if duration > 0:
-            time.sleep(duration)
 
     def turn(self, action: Action) -> None:
+        # 技能包的左转/右转名字是 turn_left，角度在 args 里。
+        # LOCO 表只有 turn_left_90 这种固定档，不能按名字查。
+        args = action.args or {}
+        if action.name not in LOCO and "omega" in args and "duration" in args:
+            self.drive(
+                float(args.get("vx") or 0.0),
+                float(args.get("vy") or 0.0),
+                float(args["omega"]),
+                float(args["duration"]),
+            )
+            return
         self.move(action)
 
     def drive(self, vx: float, vy: float, omega: float, duration: float = 0.25) -> None:
-        """键盘/手势遥控：短时速度。松开必须 StopMove；本函数不 sleep。"""
+        """和最早的 Mac 版 move() 一样：发速度，等这一步走完，再停。
+
+        中途的松手停步会等到这一步结束，避免刚发出就被 StopMove 取消。
+        """
         if self._estop:
             raise RuntimeError("soft estop: motion blocked")
         vx = max(-0.5, min(0.5, float(vx)))
@@ -438,15 +450,24 @@ class DdsRobot:
                 self._stop_locked()
             return
         self._ensure_loco()
-        fsm = self._fsm_id(block=False)
+        fsm = self._fsm_id(block=True)
         self._need_walk(fsm)
+        if self._state is not None:
+            self._publish(self._pose(), 0.0)
+        duration = max(0.0, float(duration))
         with self._loco_lock:
-            code = self._loco.SetVelocity(vx, vy, omega, max(0.5, float(duration)))
+            code = self._loco.SetVelocity(vx, vy, omega, duration)
             if not _loco_issued(code):
-                self._loco.StopMove()
-                self._moving = False
+                self._stop_locked()
                 raise RuntimeError(f"SetVelocity failed with code {code} fsm_id={fsm}")
             self._moving = True
+            deadline = time.time() + duration
+            while time.time() < deadline:
+                if self._estop:
+                    self._stop_locked()
+                    raise RuntimeError("soft estop: motion blocked")
+                time.sleep(min(0.05, max(0.0, deadline - time.time())))
+            self._stop_locked()
 
     def _stop_locked(self) -> None:
         if self._loco is None:

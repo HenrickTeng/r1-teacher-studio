@@ -129,6 +129,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             if path == "/api/skill/export":
                 blob = self.session.export_skill(payload)
                 return self._bytes(200, blob, "application/zip", "skillpack.zip")
+            if path == "/api/skill/import":
+                import base64
+
+                try:
+                    raw = base64.b64decode(str(payload.get("zip_base64") or ""), validate=True)
+                except Exception:
+                    return self._json(400, {"ok": False, "error": "技能包内容无法读取。"})
+                return self._json(200, self.session.import_skill_pack(raw))
             if path == "/api/python/run":
                 return self._json(200, self.session.run_python(str(payload.get("source") or "")))
             if path == "/api/wrestle/cleared":

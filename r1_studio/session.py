@@ -40,7 +40,7 @@ from r1_studio.motion_library import (
     summarize,
     timeline,
 )
-from r1_studio.skillpack import SkillError, build_skill_zip, compile_python, expand_workflow, groups_by_id
+from r1_studio.skillpack import SkillError, build_skill_zip, compile_python, expand_workflow, groups_by_id, load_skill_zip
 from r1_studio.teleop import clamp_twist, keys_to_twist, twist_duration
 from r1_studio.proximity import GREET_CONTEXT, GreetPilot, drop_locomotion
 from r1_studio.vision import (
@@ -299,8 +299,6 @@ class StudioSession:
             return
         if mode == "skills":
             self.last_reply = "技能与动作库已开启。回放、技能包和 Python 会发给 R1。记关键帧请另外开动作模仿。"
-            if self.hardware:
-                threading.Thread(target=self._imitate_prepare, daemon=True).start()
             return
         if mode == "teleop":
             self.last_reply = "键盘遥控已开启。请先点一下旁边的 QWEASD 格子，浏览器才会接收按键。"
@@ -426,17 +424,24 @@ class StudioSession:
                 self._want_move = True
                 self._last_twist_t = time.time()
         try:
-            duration = twist_duration(vx, vy, omega)
-            self.backend.drive(vx, vy, omega, duration or 0.5)
+            # 前进 0.5 秒、横移 1 秒，和上个月能走的键盘以及 Mac 版行走原子相同。
+            # 真机在 drive() 里等这段时间走完再停，松手不会把这一步取消掉。
+            command_s = twist_duration(vx, vy, omega) if moving else 1.0
+            self.backend.drive(vx, vy, omega, command_s)
             if not moving:
                 with self._twist_lock:
                     self._want_move = False
+                self.last_reply = "已停步。"
+            else:
+                self.last_reply = (
+                    f"正在走这一步 vx={vx:.2f} vy={vy:.2f} ω={omega:.2f}，约 {command_s:.2f} 秒。"
+                )
             self.last_error = ""
             print(
-                f"TELEOP SetVelocity vx={vx:.2f} vy={vy:.2f} om={omega:.2f} dur={duration:.2f}",
+                f"TELEOP SetVelocity vx={vx:.2f} vy={vy:.2f} om={omega:.2f} dur={command_s:.2f}",
                 flush=True,
             )
-            return {"ok": True, "vx": vx, "vy": vy, "omega": omega, "duration": duration}
+            return {"ok": True, "vx": vx, "vy": vy, "omega": omega, "duration": command_s if moving else 0.0}
         except Exception as error:
             try:
                 self.backend.drive(0.0, 0.0, 0.0, 1.0)
@@ -1224,11 +1229,20 @@ class StudioSession:
         )
 
     def run_skill(self, workflow: list) -> dict:
+        if not workflow:
+            self.last_error = "没有技能步骤。请先导入技能包。"
+            return {**self.state(), "ok": False}
         try:
+            if self.mode != "skills":
+                self.set_mode("skills")
             planned = expand_workflow(workflow, groups_by_id(self.motion_groups), self.catalog)
-        except SkillError as error:
-            raise ProgramError(str(error)) from error
-        return self._run_planned(planned, "正在按技能流程执行。触发器不会在真机上等待。")
+        except (SkillError, ProgramError) as error:
+            self.last_error = str(error)
+            return {**self.state(), "ok": False}
+        result = self._run_planned(planned, "正在按技能流程执行。")
+        result.update(self.state())
+        result["ok"] = result.get("error", "") == ""
+        return result
 
     def export_skill(self, payload: dict) -> bytes:
         title = str(payload.get("title") or "").strip()
@@ -1243,12 +1257,31 @@ class StudioSession:
                 pack_id=pack_id,
                 title=title,
                 description=str(payload.get("description") or ""),
+                instructions=str(payload.get("instructions") or ""),
                 workflow=workflow,
                 groups=groups_by_id(self.motion_groups),
                 trigger=payload.get("trigger") if isinstance(payload.get("trigger"), dict) else None,
             )
         except (SkillError, MotionError) as error:
             raise ProgramError(str(error)) from error
+
+    def import_skill_pack(self, raw: bytes) -> dict:
+        try:
+            loaded = load_skill_zip(raw)
+        except SkillError as error:
+            raise ProgramError(str(error)) from error
+        if loaded["groups"]:
+            incoming = {group["id"] for group in loaded["groups"]}
+            self.motion_groups = [item for item in self.motion_groups if item["id"] not in incoming]
+            self.motion_groups.extend(loaded["groups"])
+            save_library(self.motion_path, self.motion_groups)
+        title = loaded["title"] or "未命名技能"
+        note = "点「运行技能」才会发给 R1。"
+        if loaded["trigger"]:
+            note = "这个包带触发器，真机不会等待视觉或语音，会直接从第一块积木开始。" + note
+        self.last_error = ""
+        self.last_reply = f"已导入技能「{title}」。{note}"
+        return {**self.state(), "ok": True, "title": title, "workflow": loaded["workflow"]}
 
     def run_python(self, source: str) -> dict:
         try:

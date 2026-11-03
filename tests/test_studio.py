@@ -352,6 +352,27 @@ def test_set_mode_shuts_down_previous_backend(tmp_path):
     assert "QWEASD" in session.last_reply
 
 
+def test_teleop_hold_sends_a_step_long_enough_to_walk(tmp_path):
+    from r1_agent.executor import SimulatedBackend
+    from r1_studio.camera import FrameSource
+    from r1_studio.session import StudioSession
+    backend = SimulatedBackend()
+    session = StudioSession(
+        backend=backend,
+        camera=FrameSource(None),
+        hardware=False,
+        groups_path=tmp_path / "g.json",
+    )
+    session.set_mode("teleop")
+    result = session.teleop_keys(["w"])
+    assert result["ok"] is True
+    assert result["vx"] == 0.5
+    assert result["duration"] == 0.5
+    assert "DRIVE 0.500 0.000 0.000 0.50" in backend.events
+    session.teleop_keys([])
+    assert "STOP" in backend.events
+
+
 def test_wrestle_blocks_walk_until_reboot_cleared(tmp_path):
     from r1_agent.executor import SimulatedBackend
     from r1_studio.camera import FrameSource
