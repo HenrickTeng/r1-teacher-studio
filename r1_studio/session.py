@@ -50,7 +50,7 @@ from r1_studio.vision import (
     load_campus_text,
 )
 
-WALK_MODES = frozenset({"teleop", "gesture", "vision", "blocks", "agent", "imitate", "greet", "skills"})
+WALK_MODES = frozenset({"teleop", "gesture", "vision", "blocks", "agent", "imitate", "greet", "skills", "classroom"})
 STUDIO_MODES = WALK_MODES | {"idle", "wrestle"}
 WRESTLE_LEAVE_HINT = (
     "扳手腕需要遥控器把 R1 切到调试模式。调试结束后，教师操作台用的走跑控制会失效，"
@@ -74,6 +74,8 @@ class StudioSession:
         interface: str = "auto",
         camera_source: str = "laptop",
         laptop_index: int = 0,
+        student_host: str = "0.0.0.0",
+        student_port: int = 8766,
     ) -> None:
         self.backend = backend
         self.camera = camera
@@ -94,6 +96,9 @@ class StudioSession:
         self._arm_pose: dict | None = None
         self._motion_stop = threading.Event()
         self.mode = "idle"
+        from r1_studio.classroom import ClassroomGate
+
+        self.classroom = ClassroomGate(self, host=student_host, port=student_port)
         self.busy = False
         self.last_error = ""
         self.last_reply = "教师控制台已就绪。遥控器急停请一直握在手里。"
@@ -230,6 +235,7 @@ class StudioSession:
             "imitate": self.imitate_label,
             "greet": self.greet_label,
             "greet_detail": dict(self.greet_detail),
+            "classroom": self.classroom.snapshot(),
         }
 
     def debug_stereo(self) -> dict:
@@ -271,10 +277,19 @@ class StudioSession:
         if mode in WALK_MODES and self.r1_needs_reboot:
             raise ProgramError(WRESTLE_LEAVE_HINT)
         previous = self.mode
+        leaving_class = previous == "classroom" and mode != "classroom"
+        if leaving_class:
+            self.classroom.mark_closed()
+            try:
+                self.backend.soft_estop()
+            except Exception:
+                pass
         self._shutdown_activity()
         self.mode = mode
         self.busy = False
         self.last_error = ""
+        if leaving_class:
+            self.classroom.stop_server()
         if mode == "wrestle":
             self.r1_needs_reboot = True
             self.last_reply = WRESTLE_LEAVE_HINT
@@ -312,10 +327,24 @@ class StudioSession:
             self.greet_label = "近距迎宾已开启。0.5–1.8 米挥手；半米内提醒退后；0.3 米内停手。"
             self.last_reply = self.greet_label + " 语音和打字会接上刚才的迎宾上下文，且不会走路。"
             return
+        if mode == "classroom":
+            try:
+                self.classroom.enable()
+            except Exception as error:
+                self.mode = "idle"
+                self.classroom.stop_server()
+                self.last_error = str(error)
+                raise ProgramError(str(error)) from error
+            self.last_reply = "学生控制已开启。学生用浏览器打开下面的地址并输入口令，不必安装 Ubuntu。"
+            if self.classroom.needs_clear:
+                self.last_reply += " 当前仍是软急停，请先按顶栏「恢复」，学生才能走。"
+            return
         if mode == "idle":
             self.gesture_label = "手势未开启"
             self.imitate_label = "动作模仿未开启"
             self.greet_label = "近距迎宾未开启"
+            if leaving_class:
+                self.last_reply = "学生控制已关闭，并已软急停。按顶栏「恢复」后再操作机器人。"
 
     def _shutdown_activity(self) -> None:
         """切换功能时把上一套后台整段停掉，求稳，卡顿可以接受。"""
@@ -419,6 +448,15 @@ class StudioSession:
             return {"ok": False, "error": WRESTLE_LEAVE_HINT, "vx": vx, "vy": vy, "omega": omega, "duration": 0.0}
         vx, vy, omega = clamp_twist(vx, vy, omega)
         moving = abs(vx) + abs(vy) + abs(omega) >= 1e-3
+        if moving and self.classroom.needs_clear:
+            return {
+                "ok": False,
+                "error": "软急停还没解除。请教师先按「恢复」。",
+                "vx": vx,
+                "vy": vy,
+                "omega": omega,
+                "duration": 0.0,
+            }
         if moving:
             with self._twist_lock:
                 self._want_move = True
@@ -478,7 +516,228 @@ class StudioSession:
 
     def clear_estop(self) -> None:
         self.backend.clear_estop()
+        self.classroom.needs_clear = False
         self.last_reply = "急停已解除。"
+
+    def reclaim_student(self) -> dict:
+        if self.mode != "classroom" or not self.classroom.open:
+            self.last_error = "请先开启学生控制"
+            return self.state()
+        self.classroom.needs_clear = True
+        self._stop_live_loop()
+        self.classroom.drop_holder()
+        try:
+            self.backend.soft_estop()
+        except Exception as error:
+            self.last_error = str(error)
+        self.last_reply = "已停止当前学生，并软急停。按顶栏「恢复」后，下一位才能控制。"
+        return self.state()
+
+    def student_teleop(self, token: str, keys: list[str], *, slow: bool = False) -> dict:
+        gate = self.classroom
+        if self.mode != "classroom" or not gate.open:
+            return {"ok": False, "error": "教师已关闭学生控制"}
+        if gate.needs_clear:
+            return {"ok": False, "error": "教师已收回控制。请等教师按「恢复」。", "classroom": gate.public_state(token)}
+        if self.r1_needs_reboot:
+            return {"ok": False, "error": WRESTLE_LEAVE_HINT, "vx": 0.0, "vy": 0.0, "omega": 0.0}
+        if not gate.touch_holder(token):
+            return {"ok": False, "error": "还没有轮到你控制", "classroom": gate.public_state(token)}
+        if gate.activity not in ("", "keyboard"):
+            return {"ok": False, "error": "请先切回键盘遥控", "classroom": gate.public_state(token)}
+        vx, vy, omega = keys_to_twist(keys, slow=slow)
+        gate.note_twist(vx, vy, omega)
+        result = self.drive(vx, vy, omega)
+        result["classroom"] = gate.public_state(token)
+        return result
+
+    def student_status(self) -> dict:
+        return {
+            "reply": self.last_reply,
+            "error": self.last_error,
+            "gesture": self.gesture_label,
+            "greet": self.greet_label,
+            "activity": self.classroom.activity,
+            "camera": self.camera.label,
+        }
+
+    def _student_joined(self, token: str) -> dict | None:
+        gate = self.classroom
+        if self.mode != "classroom" or not gate.open:
+            return {"ok": False, "error": "教师已关闭学生控制"}
+        if token not in gate.students:
+            return {"ok": False, "error": "请重新加入"}
+        return None
+
+    def _student_ready(self, token: str) -> dict | None:
+        joined = self._student_joined(token)
+        if joined:
+            return joined
+        gate = self.classroom
+        if gate.needs_clear:
+            return {"ok": False, "error": "教师已收回控制。请等教师按「恢复」。", "classroom": gate.public_state(token)}
+        if self.r1_needs_reboot:
+            return {"ok": False, "error": WRESTLE_LEAVE_HINT}
+        if not gate.touch_holder(token):
+            return {"ok": False, "error": "还没有轮到你控制", "classroom": gate.public_state(token)}
+        return None
+
+    def student_set_activity(self, token: str, activity: str) -> dict:
+        denied = self._student_ready(token)
+        if denied:
+            return denied
+        activity = (activity or "").strip()
+        if activity not in {"keyboard", "gesture", "vision", "blocks", "agent", "greet", "imitate"}:
+            return {"ok": False, "error": "学生遥控没有这项"}
+        self._stop_live_loop()
+        try:
+            self.backend.stop()
+        except Exception:
+            pass
+        self.classroom.activity = activity
+        if activity == "gesture":
+            self._last_gesture_drive = 0.0
+            self._operator.reset()
+            self._body.reset()
+            self._start_live()
+            self.gesture_label = (
+                "请侧平举或双手上举，用全身姿势锁定"
+                if self.camera_source == "r1"
+                else "手势操作已开启"
+            )
+            self.last_reply = "手势已交给当前学生。画面用的是教师电脑上选中的摄像头。"
+        elif activity == "imitate":
+            self._start_live()
+            self.imitate_label = "动作模仿已开启。人的右手 → 机器人左臂。"
+            self.last_reply = "动作模仿已交给当前学生。人要出现在教师电脑选中的画面里。"
+            if self.hardware:
+                threading.Thread(target=self._imitate_prepare, daemon=True).start()
+        elif activity == "greet":
+            self._greet.reset()
+            self._start_live()
+            self.greet_label = "近距迎宾已开启。0.5–1.8 米挥手；半米内提醒退后；0.3 米内停手。"
+            self.last_reply = "近距迎宾已交给当前学生。距离看教师电脑上的机载画面，这个功能不会走路。"
+        elif activity == "vision":
+            self.last_reply = "校园识别已打开。提问会使用教师电脑当前画面。"
+        elif activity == "blocks":
+            self.last_reply = "图形化编程已打开。运行时才会发给机器人。"
+        elif activity == "agent":
+            self.last_reply = "语音问答已打开。打字会按白名单做动作；听一轮用的是机器人麦克风。"
+        else:
+            self.gesture_label = "手势未开启"
+            self.imitate_label = "动作模仿未开启"
+            self.greet_label = "近距迎宾未开启"
+            self.last_reply = "键盘遥控已打开。"
+        self.last_error = ""
+        return {"ok": True, "classroom": self.classroom.public_state(token), "status": self.student_status()}
+
+    def student_catalog(self, token: str) -> dict:
+        denied = self._student_joined(token)
+        if denied:
+            return denied
+        catalog = self.catalog
+        blocks = [
+            {"type": "say", "title": "说话", "text": "你好，同学们"},
+            {"type": "wait", "title": "等待 1 秒", "seconds": 1},
+        ]
+        for action in catalog.actions.values():
+            if action.kind == "move":
+                blocks.append({"type": "move", "title": action.title, "name": action.name, "repeat": 1})
+            elif action.kind == "turn":
+                blocks.append({"type": "turn", "title": action.title, "name": action.name})
+            elif action.kind == "arm":
+                blocks.append({"type": "action", "title": action.title, "name": action.name})
+        for name in catalog.compositions:
+            blocks.append({"type": "group", "title": "组合：" + name, "name": name})
+        return {"ok": True, "blocks": blocks, "presets": PRESETS, "groups": self.custom_groups}
+
+    def student_validate(self, token: str, payload: dict) -> dict:
+        denied = self._student_joined(token)
+        if denied:
+            return denied
+        return self.validate_program(payload if isinstance(payload, dict) else {})
+
+    def student_inspect(self, token: str, payload: dict) -> dict:
+        denied = self._student_joined(token)
+        if denied:
+            return denied
+        return self.inspect_program(payload if isinstance(payload, dict) else {})
+
+    def student_save_group(self, token: str, name: str, steps: list[str]) -> dict:
+        denied = self._student_ready(token)
+        if denied:
+            return denied
+        if self.classroom.activity != "blocks":
+            return {"ok": False, "error": "请先打开图形化编程", "classroom": self.classroom.public_state(token)}
+        result = self.save_group(name, steps)
+        if result.get("ok"):
+            result["blocks"] = self.student_catalog(token).get("blocks")
+        return result
+
+    def student_delete_group(self, token: str, name: str) -> dict:
+        denied = self._student_ready(token)
+        if denied:
+            return denied
+        if self.classroom.activity != "blocks":
+            return {"ok": False, "error": "请先打开图形化编程", "classroom": self.classroom.public_state(token)}
+        result = self.delete_group(name)
+        result["blocks"] = self.student_catalog(token).get("blocks")
+        return result
+
+    def student_preset(self, token: str, preset_id: str) -> dict:
+        denied = self._student_ready(token)
+        if denied:
+            return denied
+        if self.classroom.activity != "keyboard":
+            return {"ok": False, "error": "请先切回键盘遥控", "classroom": self.classroom.public_state(token)}
+        result = self.run_preset(preset_id)
+        result["classroom"] = self.classroom.public_state(token)
+        result["status"] = self.student_status()
+        return result
+
+    def student_program(self, token: str, payload: dict) -> dict:
+        denied = self._student_ready(token)
+        if denied:
+            return denied
+        if self.classroom.activity != "blocks":
+            return {"ok": False, "error": "请先打开图形化编程", "classroom": self.classroom.public_state(token)}
+        result = self.run_program(payload if isinstance(payload, dict) else {})
+        result["classroom"] = self.classroom.public_state(token)
+        result["status"] = self.student_status()
+        return result
+
+    def student_text(self, token: str, text: str) -> dict:
+        denied = self._student_ready(token)
+        if denied:
+            return denied
+        if self.classroom.activity != "agent":
+            return {"ok": False, "error": "请先打开语音问答", "classroom": self.classroom.public_state(token)}
+        result = self.handle_text(text)
+        result["classroom"] = self.classroom.public_state(token)
+        result["status"] = self.student_status()
+        return result
+
+    def student_vision(self, token: str, question: str) -> dict:
+        denied = self._student_ready(token)
+        if denied:
+            return denied
+        if self.classroom.activity != "vision":
+            return {"ok": False, "error": "请先打开校园识别", "classroom": self.classroom.public_state(token)}
+        result = self.capture_vision(speak=True, question=question)
+        result["classroom"] = self.classroom.public_state(token)
+        result["status"] = self.student_status()
+        return result
+
+    def student_listen(self, token: str) -> dict:
+        denied = self._student_ready(token)
+        if denied:
+            return denied
+        if self.classroom.activity != "agent":
+            return {"ok": False, "error": "请先打开语音问答", "classroom": self.classroom.public_state(token)}
+        result = self.listen_once()
+        result["classroom"] = self.classroom.public_state(token)
+        result["status"] = self.student_status()
+        return result
 
     def run_names(self, names: list[str], *, reply: str = "") -> dict:
         if self.r1_needs_reboot:
@@ -545,8 +804,13 @@ class StudioSession:
         save_groups_file(self.groups_path, self.custom_groups)
         return {"ok": True, "groups": self.custom_groups}
 
+    def _feature(self) -> str:
+        if self.mode == "classroom":
+            return self.classroom.activity or "keyboard"
+        return self.mode
+
     def _planner_context(self) -> str:
-        if self.mode != "greet":
+        if self.mode != "greet" and self._feature() != "greet":
             return ""
         dist = self._greet.meters
         dist_text = "未知" if dist is None else f"{dist:.2f} 米"
@@ -591,7 +855,7 @@ class StudioSession:
         except Exception as error:
             reply, actions = RulePlanner(self.catalog).plan(text)
             self.last_error = str(error)
-        if self.mode == "greet":
+        if self._feature() == "greet":
             actions = drop_locomotion(actions)
             if not self._greet.allows_arm():
                 actions = [item for item in actions if item.kind == "speech"]
@@ -724,6 +988,9 @@ class StudioSession:
 
     def _stop_live_loop(self) -> None:
         self._stop_live.set()
+        thread = self._live_thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
         try:
             self.camera.set_overlay_preview(False)
         except Exception:
@@ -736,12 +1003,15 @@ class StudioSession:
             cv2 = None
         last_print = ""
         while not self._stop_live.is_set():
+            if self.mode == "classroom" and not self.classroom.holder:
+                self.classroom.activity = "keyboard"
+                break
             frame = self._prepared_frame()
-            if self.mode == "imitate":
+            if self._feature() == "imitate":
                 self._imitate_frame(frame)
                 time.sleep(0.05)
                 continue
-            if self.mode == "greet":
+            if self._feature() == "greet":
                 self._greet_frame(frame)
                 time.sleep(0.06)
                 continue
@@ -781,7 +1051,7 @@ class StudioSession:
                     command = self._pilot.step(use_hands, time.time())
                     poses = [classify_hand(h) for h in use_hands]
                 self._operator_was_locked = status == "locked"
-            driving = self.mode == "gesture"
+            driving = self._feature() == "gesture"
             issued = False
             skip = ""
             if driving:

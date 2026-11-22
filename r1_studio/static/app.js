@@ -22,6 +22,17 @@ const FEATURE_NAMES = {
   imitate: "动作模仿",
   skills: "动作库与技能",
   wrestle: "扳手腕",
+  classroom: "学生控制",
+};
+
+const ACTIVITY_NAMES = {
+  keyboard: "键盘遥控",
+  gesture: "手势操作",
+  vision: "校园识别",
+  blocks: "图形化编程",
+  agent: "语音问答",
+  greet: "近距迎宾",
+  imitate: "动作模仿",
 };
 
 const SKILL_BUILTINS = [
@@ -102,6 +113,7 @@ function paintState(data, light = false) {
       ? "当前：已离开走跑。回来前请给 R1 重新开机，再点「已重新开机」。"
       : "当前：仍可使用教师操作台（走跑）。";
   }
+  paintClassroom(data);
   const detail = data.gesture_detail;
   if (detail) {
     $("recog-label").textContent = detail.label || data.gesture || "—";
@@ -422,7 +434,7 @@ async function inspectBlocks(index) {
 function showTab(name) {
   state.tab = name;
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-  ["teleop", "gesture", "vision", "blocks", "agent", "greet", "imitate", "skills", "wrestle"].forEach((id) => {
+  ["teleop", "gesture", "vision", "blocks", "agent", "greet", "imitate", "skills", "wrestle", "classroom"].forEach((id) => {
     $("panel-" + id).classList.toggle("hidden", id !== name);
   });
   if ($("recog")) $("recog").classList.toggle("hidden", name !== "gesture" && name !== "greet");
@@ -612,6 +624,35 @@ $("send-text").onclick = async () => {
   paintState(await api("/api/text", { text: $("utterance").value }));
 };
 $("listen").onclick = async () => paintState(await api("/api/listen", {}));
+function paintClassroom(data) {
+  const room = data && data.classroom;
+  if (!room || !$("class-status")) return;
+  $("class-pin").textContent = room.open ? room.pin || "—" : "—";
+  $("class-holder").textContent = room.holder || "没有";
+  const twist = room.twist || {};
+  $("class-twist").textContent =
+    `vx ${(twist.vx || 0).toFixed(2)}　vy ${(twist.vy || 0).toFixed(2)}　ω ${(twist.omega || 0).toFixed(2)}`;
+  if (!room.open) {
+    $("class-status").textContent = "未开启。学生现在打不开遥控。";
+  } else if (room.needs_clear) {
+    $("class-status").textContent = "已开启，但软急停还没解除。请按顶栏「恢复」，学生才能走。";
+  } else {
+    $("class-status").textContent = room.holder
+      ? `已开启。${room.holder} 正在用${ACTIVITY_NAMES[room.activity] || "键盘遥控"}。`
+      : "已开启。还没有学生拿控制权。";
+  }
+  $("class-urls").innerHTML = (room.urls || [])
+    .map((item) => `<li><code>${item.url}</code>　${item.note || ""}</li>`)
+    .join("") || "<li>还没有教室网地址。开启后会列出这台电脑的局域网地址。</li>";
+  const esc = (text) => String(text || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  $("class-students").innerHTML = (room.students || [])
+    .map((item) => `<tr><td>${esc(item.name)}</td><td>${item.driving ? "控制中" : "等待"}</td><td>${item.age_s}s</td></tr>`)
+    .join("") || "<tr><td colspan='3'>还没有学生加入</td></tr>";
+}
+
+$("start-classroom").onclick = () => startFeature("classroom");
+$("stop-classroom").onclick = () => stopFeature();
+$("kick-student").onclick = async () => paintState(await api("/api/classroom/kick", {}));
 $("start-teleop").onclick = () => startFeature("teleop");
 $("stop-teleop").onclick = () => stopFeature();
 $("start-gesture").onclick = () => startFeature("gesture");

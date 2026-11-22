@@ -19,6 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--synthetic-camera", action="store_true", help="无摄像头时用色块画面调试 UI")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--student-port", type=int, default=8766, help="开启学生控制后，教室网里浏览器访问的端口")
     parser.add_argument("--scene", default="")
     parser.add_argument(
         "--probe",
@@ -112,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         interface=args.interface,
         camera_source=cam_source,
         laptop_index=0 if args.camera is None else int(args.camera),
+        student_port=args.student_port,
     )
     if args.hardware:
         session.last_reply = "网页已打开。机器人正在后台连接，终端出现「机器人已就绪」后再点开始。"

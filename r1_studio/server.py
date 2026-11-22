@@ -72,6 +72,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             if path == "/api/estop/clear":
                 self.session.clear_estop()
                 return self._json(200, self.session.state())
+            if path == "/api/classroom/kick":
+                return self._json(200, self.session.reclaim_student())
             if path == "/api/run":
                 if payload.get("preset"):
                     return self._json(200, self.session.run_preset(str(payload["preset"])))

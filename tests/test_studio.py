@@ -657,3 +657,145 @@ def test_gesture_drive_ignores_busy_and_teleop_halt(tmp_path):
     blocked = idle.teleop_keys(["w"])
     assert blocked["ok"] is False
     assert "开始键盘遥控" in blocked["error"]
+
+
+def _session(tmp_path, **kwargs):
+    from r1_agent.executor import SimulatedBackend
+    from r1_studio.camera import FrameSource
+    from r1_studio.session import StudioSession
+
+    backend = kwargs.pop("backend", None) or SimulatedBackend()
+    session = StudioSession(
+        backend=backend,
+        camera=FrameSource(None),
+        hardware=False,
+        groups_path=tmp_path / "g.json",
+        student_port=0,
+        **kwargs,
+    )
+    return session, backend
+
+
+def test_student_console_one_driver_and_teacher_revoke(tmp_path):
+    import json
+    import urllib.error
+    import urllib.request
+
+    session, backend = _session(tmp_path)
+    session.set_mode("classroom")
+    try:
+        room = session.state()["classroom"]
+        assert room["open"] is True
+        assert len(room["pin"]) == 4
+        assert "pin" not in session.classroom.public_state("")
+        wrong = session.classroom.join("甲", "0000" if room["pin"] != "0000" else "0001")
+        assert wrong["ok"] is False
+        first = session.classroom.join("甲", room["pin"])
+        second = session.classroom.join("乙", room["pin"])
+        assert first["ok"] and second["ok"]
+        assert session.classroom.claim(first["token"])["ok"] is True
+        waiting = session.classroom.claim(second["token"])
+        assert waiting["ok"] is False
+        blocked = session.student_teleop(second["token"], ["w"])
+        assert blocked["ok"] is False
+        moved = session.student_teleop(first["token"], ["w"])
+        assert moved["ok"] is True
+        assert moved["vx"] == 0.5
+        assert any(item.startswith("DRIVE 0.500") for item in backend.events)
+        session.reclaim_student()
+        assert session.classroom.holder == ""
+        assert session.classroom.needs_clear is True
+        assert "ESTOP" in backend.events
+        again = session.student_teleop(first["token"], ["w"])
+        assert again["ok"] is False
+        session.clear_estop()
+        session.classroom.release(first["token"])
+        assert session.classroom.claim(second["token"])["ok"] is True
+        port = session.classroom.snapshot()["port"]
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/catalog",
+            method="GET",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=2)
+            assert False
+        except urllib.error.HTTPError as error:
+            assert error.code == 404
+        body = json.dumps({"name": "丙", "pin": room["pin"]}).encode()
+        added = json.loads(
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/student/join",
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                ),
+                timeout=2,
+            ).read()
+        )
+        assert added["ok"] is True
+        assert "token" in added and "pin" not in added
+        page = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2).read().decode()
+        assert "学生遥控台" in page
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        conn.request("GET", "/video.mjpg")
+        assert conn.getresponse().status == 403
+        conn.close()
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        conn.request("GET", "/video.mjpg?token=" + first["token"])
+        streamed = conn.getresponse()
+        assert streamed.status == 200
+        assert "multipart" in (streamed.getheader("Content-Type") or "")
+        assert b"--frame" in streamed.read(400)
+        conn.close()
+    finally:
+        session.set_mode("idle")
+    assert session.classroom.open is False
+    assert session.mode == "idle"
+    assert "ESTOP" in backend.events
+
+
+def test_student_can_use_classroom_features_except_python(tmp_path):
+    session, backend = _session(tmp_path)
+    session.set_mode("classroom")
+    try:
+        pin = session.state()["classroom"]["pin"]
+        first = session.classroom.join("甲", pin)
+        second = session.classroom.join("乙", pin)
+        assert session.classroom.claim(first["token"])["ok"] is True
+        catalog = session.student_catalog(first["token"])
+        assert catalog["ok"] is True
+        assert any(block["type"] == "say" for block in catalog["blocks"])
+        blocked = session.student_set_activity(second["token"], "blocks")
+        assert blocked["ok"] is False
+        opened = session.student_set_activity(first["token"], "blocks")
+        assert opened["ok"] is True
+        assert session.mode == "classroom"
+        assert session.classroom.activity == "blocks"
+        denied = session.student_teleop(first["token"], ["w"])
+        assert denied["ok"] is False
+        ran = session.student_program(
+            first["token"],
+            {"name": "问好", "blocks": [{"type": "say", "text": "你好"}]},
+        )
+        assert ran["ok"] is True
+        assert any(item.startswith("SAY ") for item in backend.events)
+        preview = session.student_inspect(first["token"], {"blocks": [{"type": "say", "text": "你好"}]})
+        assert preview["ok"] is True
+        assert preview["steps"]
+        asked = session.student_text(first["token"], "挥手")
+        assert asked["ok"] is False
+        session.student_set_activity(first["token"], "agent")
+        heard = session.student_listen(first["token"])
+        assert heard["ok"] is False
+        assert "麦克风" in heard["error"] or "仿真" in heard["error"]
+        session.student_set_activity(first["token"], "vision")
+        assert session.classroom.activity == "vision"
+        session.student_set_activity(first["token"], "keyboard")
+        assert session.classroom.activity == "keyboard"
+        moved = session.student_teleop(first["token"], ["s"])
+        assert moved["ok"] is True
+    finally:
+        session.set_mode("idle")
+

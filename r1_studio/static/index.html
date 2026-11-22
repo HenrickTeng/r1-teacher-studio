@@ -17,6 +17,7 @@
     </div>
     <nav>
       <button data-tab="teleop" class="active">键盘遥控</button>
+      <button data-tab="classroom">学生控制</button>
       <button data-tab="gesture">手势操作</button>
       <button data-tab="vision">校园识别</button>
       <button data-tab="blocks">图形化编程</button>
@@ -197,6 +198,24 @@
         <h3>具身 Python</h3>
         <textarea id="python-source" rows="8" spellcheck="false"></textarea>
         <p><button type="button" id="python-run">运行 Python</button></p>
+      </section>
+      <section id="panel-classroom" class="panel hidden">
+        <h2>学生控制</h2>
+        <p class="hint">学生连上教室同一个 Wi-Fi 后，用浏览器打开下面的地址。学生不连机器人。同一时间只有一个学生能操作。学生页有键盘、手势、校园识别、图形化、语音问答、近距迎宾和动作模仿。扳手腕和 Python 仍只在教师控制台。</p>
+        <p>
+          <button type="button" id="start-classroom">开启学生控制</button>
+          <button type="button" id="stop-classroom" class="ghost">关闭学生控制</button>
+          <button type="button" id="kick-student" class="danger">收回当前学生</button>
+        </p>
+        <p id="class-status" class="arm-banner">未开启。学生现在打不开遥控。</p>
+        <p>口令 <strong id="class-pin">—</strong></p>
+        <ul id="class-urls"></ul>
+        <p>正在控制：<strong id="class-holder">没有</strong>　速度 <code id="class-twist">vx 0.00　vy 0.00　ω 0.00</code></p>
+        <table class="class-table">
+          <thead><tr><th>学生</th><th>状态</th><th>心跳</th></tr></thead>
+          <tbody id="class-students"></tbody>
+        </table>
+        <p class="hint">关闭或收回都会软急停。正在走的这一步会停下来，之后要按顶栏「恢复」，学生才能再走。遥控器急停仍拿在手里。</p>
       </section>
       <section id="panel-wrestle" class="panel hidden">
         <h2>扳手腕（调试模式）</h2>

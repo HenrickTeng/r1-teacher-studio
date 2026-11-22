@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>R1 学生遥控台</title>
+  <link rel="stylesheet" href="/static/student.css" />
+</head>
+<body>
+  <header>
+    <strong>R1 学生遥控台</strong>
+  </header>
+  <main>
+    <section id="join-card">
+      <h1>加入教室</h1>
+      <label>你的名字<input id="name" maxlength="12" placeholder="例如：小明" /></label>
+      <label>教师口令<input id="pin" inputmode="numeric" maxlength="4" placeholder="四位数字" /></label>
+      <button id="join" type="button">加入</button>
+      <p id="join-error" class="err"></p>
+    </section>
+    <section id="drive-card" class="hidden">
+      <div class="hero">
+        <div class="video-card">
+          <img id="preview" alt="图传" />
+          <p id="camera-label" class="cap">正在连接教师电脑上的画面</p>
+          <p class="hint">这路画面和教师控制台是同一路，由教师电脑转发。</p>
+        </div>
+        <div>
+          <p id="who"></p>
+          <p id="status">正在连接教师电脑…</p>
+          <p>
+            <button id="claim" type="button">我来控制</button>
+            <button id="release" type="button" class="ghost">放开控制</button>
+          </p>
+          <nav id="features">
+            <button type="button" data-activity="keyboard" class="on">键盘</button>
+            <button type="button" data-activity="gesture">手势</button>
+            <button type="button" data-activity="vision">校园识别</button>
+            <button type="button" data-activity="blocks">图形化</button>
+            <button type="button" data-activity="agent">语音问答</button>
+            <button type="button" data-activity="greet">近距迎宾</button>
+            <button type="button" data-activity="imitate">动作模仿</button>
+          </nav>
+          <p id="reply"></p>
+
+          <div id="panel-keyboard" class="panel">
+            <div id="pad" class="keys" tabindex="0">
+              <kbd data-key="q">Q</kbd><kbd data-key="w">W</kbd><kbd data-key="e">E</kbd>
+              <kbd data-key="a">A</kbd><kbd data-key="s">S</kbd><kbd data-key="d">D</kbd>
+            </div>
+            <p class="hint">先点「我来控制」，再点一下格子。按住 W 前进，S 后退，A/D 横移，Q/E 转向。松开就停。</p>
+            <p>速度 <code id="twist">0.00, 0.00, 0.00</code></p>
+            <div id="presets" class="preset-grid"></div>
+          </div>
+
+          <div id="panel-gesture" class="panel hidden">
+            <p id="gesture-label">手势未开启</p>
+            <p class="hint">对着左边这路画面做手势。笔记本画面认手，机载画面认全身姿势。</p>
+          </div>
+
+          <div id="panel-vision" class="panel hidden">
+            <div class="talk">
+              <input id="vision-question" placeholder="这本书该放在哪里？" />
+              <button id="ask-vision" type="button">看一眼并回答</button>
+            </div>
+            <p class="hint">提问时看的就是左边这路画面。</p>
+          </div>
+
+          <div id="panel-agent" class="panel hidden">
+            <div class="talk">
+              <input id="utterance" placeholder="请挥手，然后说你好" />
+              <button id="send-text" type="button">发送</button>
+              <button id="listen" type="button" class="ghost">让机器人听一轮</button>
+            </div>
+            <p class="hint">打字和白名单动作经教师电脑执行。听一轮用的是机器人自己的麦克风。</p>
+          </div>
+
+          <div id="panel-greet" class="panel hidden">
+            <p id="greet-label">近距迎宾未开启</p>
+            <p class="hint">人出现在左边画面里才会迎宾。只做原地动作，不会走路。</p>
+          </div>
+
+          <div id="panel-imitate" class="panel hidden">
+            <p class="hint">人出现在左边画面里，机器人学手臂。你的右手对应机器人左臂。</p>
+          </div>
+        </div>
+      </div>
+
+      <div id="panel-blocks" class="panel hidden">
+        <h2>图形化编程</h2>
+        <p class="hint">从左边点方块排程序。点「看」只预览命令，不会动机器人。运行才会发给 R1。</p>
+        <div class="blocks-layout">
+          <aside id="toolbox"></aside>
+          <div class="workspace">
+            <div class="toolbar">
+              <input id="prog-name" value="我的第一个程序" maxlength="40" />
+              <input id="prog-author" value="同学" maxlength="20" />
+              <button id="run-prog" type="button">运行</button>
+              <button id="check-prog" type="button" class="ghost">检查</button>
+              <button id="inspect-prog" type="button" class="ghost">看整段命令</button>
+              <button id="save-prog" type="button" class="ghost">下载文件</button>
+              <label class="ghost file">打开<input id="load-prog" type="file" accept=".json,.r1prog.json" /></label>
+              <button id="clear-prog" type="button" class="ghost">清空</button>
+            </div>
+            <ol id="stack"></ol>
+            <div class="custom-box">
+              <h3>录制自定义动作组</h3>
+              <input id="group-name" placeholder="例如：超级欢迎" maxlength="20" />
+              <p class="hint">先在程序里排好原子动作，再点保存。工具箱里会出现这个方块，存在教师电脑上。</p>
+              <button id="save-group" type="button">把当前程序存成动作组</button>
+              <div id="my-groups"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <div id="inspect-mask" class="confirm-mask hidden" role="dialog" aria-modal="true">
+    <div class="confirm-card">
+      <h3 id="inspect-title">发给 R1 的命令</h3>
+      <p id="inspect-heading" class="hint"></p>
+      <ol id="inspect-steps"></ol>
+      <pre id="inspect-text"></pre>
+      <p class="hint">这只是预览，不会让机器人动。</p>
+      <button id="inspect-close" type="button">关闭</button>
+    </div>
+  </div>
+  <script src="/static/student.js"></script>
+</body>
+</html>

@@ -52,7 +52,11 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
 .hero:has(#panel-agent:not(.hidden)),
 .hero:has(#panel-greet:not(.hidden)),
 .hero:has(#panel-imitate:not(.hidden)),
-.hero:has(#panel-wrestle:not(.hidden)) { grid-template-columns: 1.45fr 1fr; }
+.hero:has(#panel-wrestle:not(.hidden)),
+.hero:has(#panel-classroom:not(.hidden)) { grid-template-columns: 1.45fr 1fr; }
+.class-table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+.class-table th, .class-table td { text-align: left; padding: 6px 4px; border-bottom: 1px solid #efe8fb; }
+#class-pin { font-size: 28px; letter-spacing: 0.2em; }
 .video-card, .status-card, .panel {
   background: var(--card);
   border-radius: 18px;
