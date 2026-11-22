@@ -6,6 +6,9 @@ let driving = false;
 let activity = "keyboard";
 let sending = false;
 let again = false;
+let lastHoldSend = 0;
+let holdGapMs = 250;
+let holdFlight = false;
 let stack = [];
 let catalogBlocks = [];
 
@@ -255,11 +258,13 @@ async function sendTeleop() {
     return;
   }
   sending = true;
+  lastHoldSend = Date.now();
   try {
     const data = await post("/api/student/teleop", { token, keys: [...keys] });
     if (data.classroom) paintRoom(data.classroom);
     else if (data.error) $("status").textContent = data.error;
     if (data.vx !== undefined) paintTwist(data);
+    if (data.duration) holdGapMs = 250;
   } finally {
     sending = false;
     if (again) {
@@ -374,6 +379,25 @@ $("listen").onclick = async () => {
   paintRoom(data.classroom);
   paintStatus(data.status);
 };
+
+setInterval(() => {
+  if (!keys.size || !driving || activity !== "keyboard" || holdFlight) return;
+  const now = Date.now();
+  if (now - lastHoldSend < holdGapMs) return;
+  lastHoldSend = now;
+  holdFlight = true;
+  const held = [...keys];
+  post("/api/student/teleop", { token, keys: held })
+    .then((data) => {
+      if (data.vx !== undefined) paintTwist(data);
+      if (data.classroom) paintRoom(data.classroom);
+      else if (data.error) $("status").textContent = data.error;
+    })
+    .catch(() => {})
+    .finally(() => {
+      holdFlight = false;
+    });
+}, 80);
 
 setInterval(async () => {
   if (!token) return;

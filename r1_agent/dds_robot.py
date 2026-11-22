@@ -204,6 +204,8 @@ class DdsRobot:
         self._loco_lock = threading.Lock()
         self._fsm_cache: tuple[int | None, float] = (None, 0.0)
         self._moving = False
+        self._drive_seq = 0
+        self._drive_owner = False
 
     def _on_lowstate(self, msg) -> None:
         self._state = msg
@@ -434,9 +436,10 @@ class DdsRobot:
         self.move(action)
 
     def drive(self, vx: float, vy: float, omega: float, duration: float = 0.25) -> None:
-        """和最早的 Mac 版 move() 一样：发速度，等这一步走完，再停。
+        """发速度并等这一步走完再停。松手不会取消正在走的这一步。
 
-        中途的松手停步会等到这一步结束，避免刚发出就被 StopMove 取消。
+        按住不放时，新的一条速度会接上，中间不再 StopMove。
+        学生电脑隔着 Wi-Fi，如果每一步都先停再发，前进经常只剩前倾。
         """
         if self._estop:
             raise RuntimeError("soft estop: motion blocked")
@@ -447,6 +450,8 @@ class DdsRobot:
             if self._loco is None:
                 return
             with self._loco_lock:
+                if self._drive_owner:
+                    return
                 self._stop_locked()
             return
         self._ensure_loco()
@@ -456,18 +461,32 @@ class DdsRobot:
             self._publish(self._pose(), 0.0)
         duration = max(0.0, float(duration))
         with self._loco_lock:
+            if self._estop:
+                raise RuntimeError("soft estop: motion blocked")
+            self._drive_seq += 1
+            seq = self._drive_seq
+            self._drive_owner = True
             code = self._loco.SetVelocity(vx, vy, omega, duration)
             if not _loco_issued(code):
                 self._stop_locked()
+                self._drive_owner = False
                 raise RuntimeError(f"SetVelocity failed with code {code} fsm_id={fsm}")
             self._moving = True
-            deadline = time.time() + duration
-            while time.time() < deadline:
-                if self._estop:
-                    self._stop_locked()
-                    raise RuntimeError("soft estop: motion blocked")
-                time.sleep(min(0.05, max(0.0, deadline - time.time())))
-            self._stop_locked()
+        deadline = time.time() + duration
+        while time.time() < deadline:
+            if self._estop:
+                with self._loco_lock:
+                    if self._drive_seq == seq:
+                        self._stop_locked()
+                        self._drive_owner = False
+                raise RuntimeError("soft estop: motion blocked")
+            if self._drive_seq != seq:
+                return
+            time.sleep(min(0.05, max(0.0, deadline - time.time())))
+        with self._loco_lock:
+            if self._drive_seq == seq:
+                self._stop_locked()
+                self._drive_owner = False
 
     def _stop_locked(self) -> None:
         if self._loco is None:
