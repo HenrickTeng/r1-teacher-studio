@@ -20,7 +20,11 @@
       <button data-tab="classroom">学生控制</button>
       <button data-tab="gesture">手势操作</button>
       <button data-tab="vision">校园识别</button>
-      <button data-tab="blocks">图形化编程</button>
+      <button data-tab="blocks">流程图</button>
+      <button data-tab="skilllab">技能封装</button>
+      <button data-tab="python">Python</button>
+      <button data-tab="llmskill">大模型技能</button>
+      <button data-tab="stereo">左右眼</button>
       <button data-tab="agent">语音问答</button>
       <button data-tab="greet">近距迎宾</button>
       <button data-tab="imitate">动作模仿</button>
@@ -114,7 +118,7 @@
           <button type="button" id="capture-vision">看一眼并回答</button>
         </div>
         <ul id="vision-items"></ul>
-        <p class="hint">先点开始，把物品放进镜头再提问。图书馆平面等设置在页面最下方折叠栏。</p>
+        <p class="hint">先点开始，把物品放进镜头再提问。校园识别时笔记本画面不镜像，封面文字是正向的；手势、迎宾和模仿仍用镜像。图书馆平面等设置在页面最下方折叠栏。</p>
       </section>
       <section id="panel-agent" class="panel hidden">
         <h2>语音问答（r1-agent）</h2>
@@ -195,9 +199,6 @@
           <label class="ghost file">导入技能包<input id="upload-skill" type="file" accept=".zip,application/zip" /></label>
         </div>
         <ol id="skill-steps"></ol>
-        <h3>具身 Python</h3>
-        <textarea id="python-source" rows="8" spellcheck="false"></textarea>
-        <p><button type="button" id="python-run">运行 Python</button></p>
       </section>
       <section id="panel-classroom" class="panel hidden">
         <h2>学生控制</h2>
@@ -251,8 +252,8 @@
     </div>
 
     <section id="panel-blocks" class="panel hidden">
-      <h2>小朋友图形化编程（教师电脑本地）</h2>
-      <p class="hint">从左边点方块排程序。先点「开始图形化」再运行，才会发给 R1。</p>
+      <h2>流程图编程</h2>
+      <p class="hint">从左边点方块，按箭头排成一条流程。先点「开始图形化」再运行，才会发给 R1。点「看」只预览命令，机器人不会动。</p>
       <p>
         <button type="button" id="start-blocks">开始图形化</button>
         <button type="button" id="stop-blocks" class="ghost">结束图形化</button>
@@ -279,6 +280,122 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <section id="panel-skilllab" class="panel hidden wide">
+      <h2>技能封装实验室</h2>
+      <p class="hint">左边点积木，中间排流程，右边是真机画面。迎宾仍用「近距迎宾」，这里不另做一套。坐下、蹲下和带路动作都不在积木箱里。</p>
+      <div class="lab-grid">
+        <aside class="palette" id="skill-palette"></aside>
+        <div>
+          <div class="toolbar">
+            <input id="lab-skill-title" value="迎宾" maxlength="40" />
+            <button type="button" id="lab-skill-run">运行</button>
+            <button type="button" id="lab-skill-export" class="ghost">打包成技能</button>
+            <label class="ghost file">导入技能包<input id="lab-skill-import" type="file" accept=".zip,application/zip" /></label>
+          </div>
+          <div class="toolbar">
+            <input id="skill-say-text" maxlength="40" placeholder="说一句，最多 40 字" />
+            <button type="button" id="skill-say-add" class="ghost">加入这句话</button>
+            <button type="button" id="skill-wait-add" class="ghost">加等待 1 秒</button>
+          </div>
+          <ol id="lab-skill-steps" class="flow"></ol>
+          <p id="lab-skill-error" class="err"></p>
+        </div>
+        <div>
+          <h3>真机画面</h3>
+          <img class="stage-view" alt="真机画面" />
+          <p class="hint">教师台把流程直接发给 R1。课程平台里的摆姿势和真物理仿真不在这一页。</p>
+        </div>
+      </div>
+      <h3>Skill 项目</h3>
+      <div class="toolbar">
+        <input id="proj-name" value="科技展接待" maxlength="40" />
+        <button type="button" id="proj-new" class="ghost">新建</button>
+        <button type="button" id="proj-add" class="ghost">加一个 Skill</button>
+        <button type="button" id="proj-save" class="ghost">保存</button>
+        <select id="proj-open"></select>
+        <button type="button" id="proj-export" class="ghost">导出</button>
+        <label class="ghost file">导入<input id="proj-import" type="file" accept=".json,application/json" /></label>
+      </div>
+      <div class="proj-layout">
+        <div id="proj-canvas" class="canvas"></div>
+        <aside>
+          <h3>AI 助手</h3>
+          <textarea id="proj-ai-text" rows="3" placeholder="描述想创建或修改的内容…"></textarea>
+          <p><button type="button" id="proj-ai-send">发送</button></p>
+          <p id="proj-ai-note" class="hint"></p>
+          <h3>对话测试</h3>
+          <label class="check"><input id="proj-use-llm" type="checkbox" checked /> 用大模型选 Skill，失败时改用关键词</label>
+          <div id="proj-log" class="chat"></div>
+          <div class="talk">
+            <input id="proj-utter" placeholder="扮演访客说话" />
+            <button type="button" id="proj-send">发送</button>
+          </div>
+          <p class="hint">选中的动作列在下面。点「发给机器人」才会动。</p>
+          <ol id="proj-mini"></ol>
+          <button type="button" id="proj-play" class="ghost">发给机器人</button>
+        </aside>
+      </div>
+    </section>
+
+    <section id="panel-python" class="panel hidden wide">
+      <h2>具身 Python 编程工作台</h2>
+      <div class="py-grid">
+        <div>
+          <div id="py-editor"></div>
+          <textarea id="python-source" rows="14" spellcheck="false"></textarea>
+        </div>
+        <div>
+          <h3>执行时的画面</h3>
+          <img class="stage-view" alt="摄像头" />
+          <p class="hint">运行后的指令发给真机。这里没有单独的虚拟机器人模型。</p>
+        </div>
+      </div>
+      <div class="toolbar">
+        <button type="button" id="py-run">运行代码</button>
+        <button type="button" id="py-stop" class="ghost">停止</button>
+        <button type="button" id="py-reset" class="ghost">复位</button>
+      </div>
+      <p id="py-fallback" class="hint hidden"></p>
+      <h3>执行日志</h3>
+      <pre id="py-log"></pre>
+    </section>
+
+    <section id="panel-llmskill" class="panel hidden wide">
+      <h2>写大模型技能</h2>
+      <div class="wizard">
+        <div>
+          <h3>① 选工具</h3>
+          <div id="llm-tools" class="tool-picks"></div>
+        </div>
+        <div id="llm-pane-2">
+          <h3>② 什么时候用这个技能</h3>
+          <label class="field">name<input id="llm-name" /></label>
+          <label class="field">description<textarea id="llm-desc" rows="2"></textarea></label>
+          <label class="field">说明书正文<textarea id="llm-body" rows="8"></textarea></label>
+          <button type="button" id="llm-step-3">下一步：交给大模型试</button>
+        </div>
+        <div id="llm-pane-3" class="hidden">
+          <h3>③ 点一个情况</h3>
+          <div id="llm-situations" class="toolbar"></div>
+          <pre id="llm-raw"></pre>
+          <div class="toolbar">
+            <button type="button" id="llm-run">把 CALL 发给机器人</button>
+            <button type="button" id="llm-download" class="ghost">下载 SKILL.md</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-stereo" class="panel hidden wide">
+      <h2>左右眼试看</h2>
+      <p class="hint">这一页嵌的是原来的双目试看。它走 Orin 上的左右眼，不走教师台的 video_hub，两套不要同时开。先在终端运行 <code>R1_STEREO_PORT=8766 python scripts/r1_stereo_preview.py</code>。学生控制也占用 8766 时，把端口改成 8776。</p>
+      <div class="toolbar">
+        <label>端口 <input id="stereo-port" value="8766" style="width:6em" /></label>
+        <button type="button" id="stereo-open" class="ghost">重新连接</button>
+      </div>
+      <iframe id="stereo-frame" title="左右眼试看"></iframe>
     </section>
 
     <details id="campus-api" class="panel hidden">
@@ -322,5 +439,13 @@
     教师电脑本地控制 · 物理急停优先 · 不要把 R1 接到教学平台公网
   </footer>
   <script src="/static/app.js"></script>
+  <script src="/static/lab.js?v=8"></script>
+  <script>
+    if (!window.__labBooted) {
+      fetch("/static/lab.js?v=8").then((res) => res.text()).then((src) => {
+        if (!window.__labBooted) (0, eval)(src);
+      });
+    }
+  </script>
 </body>
 </html>

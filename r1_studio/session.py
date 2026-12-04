@@ -288,6 +288,7 @@ class StudioSession:
         self.mode = mode
         self.busy = False
         self.last_error = ""
+        self._sync_preview_mirror()
         if leaving_class:
             self.classroom.stop_server()
         if mode == "wrestle":
@@ -416,6 +417,7 @@ class StudioSession:
             self.laptop_index = index
         self.mirrored_camera = source == "laptop"
         self._pilot.mirrored = self.mirrored_camera
+        self._sync_preview_mirror()
         self._operator.enabled = False
         self._operator.reset()
         self._body.reset()
@@ -628,6 +630,7 @@ class StudioSession:
             self.imitate_label = "动作模仿未开启"
             self.greet_label = "近距迎宾未开启"
             self.last_reply = "键盘遥控已打开。"
+        self._sync_preview_mirror()
         self.last_error = ""
         return {"ok": True, "classroom": self.classroom.public_state(token), "status": self.student_status()}
 
@@ -878,8 +881,13 @@ class StudioSession:
             return {"ok": False, "error": str(error)}
         return self.handle_text(text, speak_reply=True)
 
+    def _sync_preview_mirror(self) -> None:
+        """校园识别看笔记本时用正向画面，手势、迎宾、模仿仍用镜像。"""
+        campus = self.mode == "vision" or self.classroom.activity == "vision"
+        self.camera.natural_preview = bool(campus and self.camera_source == "laptop" and self.camera.mirror)
+
     def capture_vision(self, *, speak: bool = True, question: str = "") -> dict:
-        frame = self._prepared_frame()
+        frame = self.camera.scene_frame(natural=self.camera_source == "laptop")
         items: list[Detection] = []
         if frame is not None:
             items = self._detect(frame)
@@ -897,10 +905,16 @@ class StudioSession:
             api_url=self.llm_url,
             model=self.llm_model,
         )
+        notice = getattr(ask_campus, "last_error", "")
+        if notice:
+            self.last_error = notice
         if asked:
             self.vision_turns.append({"role": "user", "content": asked})
             self.vision_turns.append({"role": "assistant", "content": reply})
             self.vision_turns = self.vision_turns[-16:]
+        from r1_studio.vision import lost_objects
+
+        shown = lost_objects(items, min_score=0.28)
         self.last_vision = {
             "reply": reply,
             "question": asked,
@@ -912,7 +926,7 @@ class StudioSession:
                     "score": item.score,
                     "box": list(item.box),
                 }
-                for item in items
+                for item in shown
             ],
         }
         self.last_reply = reply
@@ -929,10 +943,13 @@ class StudioSession:
                 from r1_studio.vision import MediaPipeObjectDetector
 
                 self._detector = MediaPipeObjectDetector()
-            return self._detector.detect_bgr(frame)
+            items = self._detector.detect_bgr(frame)
         except Exception as error:
             self.last_error = f"检测器未就绪：{error}"
-            return []
+            items = []
+        from r1_studio.vision import detect_color_ball, prefer_held_object
+
+        return prefer_held_object(items, detect_color_ball(frame))
 
     def _prepared_frame(self):
         frame, _jpeg = self.camera.snapshot()
@@ -1285,9 +1302,11 @@ class StudioSession:
             if world:
                 try:
                     from imitate.pose_to_arm import landmarks_to_arm_rad, mediapipe_world_to_array
-                    from imitate.retarget import retarget_to_ready
+                    from imitate.retarget import retarget_to_ready, swap_lr_facing
 
-                    pose = retarget_to_ready(landmarks_to_arm_rad(mediapipe_world_to_array(world)))
+                    # 自拍镜像：人的右手交给机器人左臂。先对调再对齐待机角。
+                    ik = swap_lr_facing(landmarks_to_arm_rad(mediapipe_world_to_array(world)))
+                    pose = retarget_to_ready(ik)
                     self._arm_pose = dict(pose)
                     self.backend.track_arm(pose, 0.05)
                     status = "正在跟臂（人右手→机器人左臂）"
@@ -1460,6 +1479,9 @@ class StudioSession:
                 if kind == "wait":
                     time.sleep(float(step["seconds"]))
                     continue
+                if kind == "say":
+                    self.backend.speak(str(step.get("text") or ""))
+                    continue
                 if kind == "arm":
                     self._play_arm_frames(step["frames"])
                     continue
@@ -1552,6 +1574,42 @@ class StudioSession:
         self.last_error = ""
         self.last_reply = f"已导入技能「{title}」。{note}"
         return {**self.state(), "ok": True, "title": title, "workflow": loaded["workflow"]}
+
+
+    def llm_ask(self, question: str, system: str = "") -> dict:
+        """把一段话转给已配置的 DeepSeek。不执行动作。"""
+        import json as json_mod
+        from urllib import request as urlrequest
+
+        from r1_agent.planner import chat_body, extract_message_text, load_deepseek_key
+
+        question = (question or "").strip()
+        if not question:
+            return {"ok": False, "error": "没有要问的内容。"}
+        api_key = (self.llm_key or load_deepseek_key() or "").strip()
+        if not api_key:
+            return {"ok": False, "error": "没有 DeepSeek 密钥。在「校园识别」页保存，或设置环境变量 DEEPSEEK_API_KEY。"}
+        messages = []
+        system = (system or "").strip()
+        if system:
+            messages.append({"role": "system", "content": system[:4000]})
+        messages.append({"role": "user", "content": question[:6000]})
+        body = chat_body(self.llm_model, messages, temperature=0.2, max_tokens=900)
+        req = urlrequest.Request(
+            self.llm_url,
+            data=body,
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlrequest.urlopen(req, timeout=25) as response:
+                envelope = json_mod.loads(response.read())
+            answer = extract_message_text(envelope["choices"][0]["message"])
+        except Exception as error:
+            return {"ok": False, "error": f"大模型没有回应：{error}"}
+        if not answer:
+            return {"ok": False, "error": "大模型没有给出回答。"}
+        return {"ok": True, "answer": answer}
 
     def run_python(self, source: str) -> dict:
         try:

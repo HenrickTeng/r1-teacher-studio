@@ -207,6 +207,29 @@ class PoseTracker:
         return image_lm, world_lm
 
 
+# MediaPipe Pose 33 点连线，和官方 PoseLandmarksConnections 同一套。
+_POSE_LINKS = (
+    (0, 1), (1, 2), (2, 3), (3, 7), (0, 4), (4, 5), (5, 6), (6, 8), (9, 10),
+    (11, 12), (11, 13), (13, 15), (15, 17), (15, 19), (15, 21), (17, 19),
+    (12, 14), (14, 16), (16, 18), (16, 20), (16, 22), (18, 20),
+    (11, 23), (12, 24), (23, 24),
+    (23, 25), (25, 27), (27, 29), (27, 31), (29, 31),
+    (24, 26), (26, 28), (28, 30), (28, 32), (30, 32),
+)
+
+
+def _pose_xy(landmarks: list, index: int) -> tuple[float, float] | None:
+    if index >= len(landmarks):
+        return None
+    point = landmarks[index]
+    vis = getattr(point, "visibility", None)
+    if vis is None and isinstance(point, dict):
+        vis = point.get("visibility")
+    if vis is not None and float(vis) < 0.35:
+        return None
+    return _xy(landmarks, index)
+
+
 def overlay_pose(frame, landmarks: list | None, label: str, box=None):
     try:
         import cv2
@@ -218,16 +241,19 @@ def overlay_pose(frame, landmarks: list | None, label: str, box=None):
         cv2.rectangle(frame, (x1, y1), (x2, y2), (40, 220, 90), 3)
         cv2.putText(frame, "pose operator", (x1, max(22, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (40, 220, 90), 2)
     if landmarks and len(landmarks) >= 17:
-        joints = (L_SH, R_SH, L_EL, R_EL, L_WR, R_WR, L_HIP, R_HIP)
         pts = {}
-        for index in joints:
-            x, y = _xy(landmarks, index)
-            px, py = int(x * w), int(y * h)
-            pts[index] = (px, py)
-            cv2.circle(frame, (px, py), 5, (80, 220, 120), -1)
-        for a, b in ((L_SH, R_SH), (L_SH, L_EL), (L_EL, L_WR), (R_SH, R_EL), (R_EL, R_WR), (L_SH, L_HIP), (R_SH, R_HIP), (L_HIP, R_HIP)):
+        for index in range(min(33, len(landmarks))):
+            xy = _pose_xy(landmarks, index)
+            if xy is None:
+                continue
+            pts[index] = (int(xy[0] * w), int(xy[1] * h))
+        # 和 8 月 imitate/camera.py 的 draw_landmarks 默认色一致：浅灰白线，红点加一圈白边。
+        for a, b in _POSE_LINKS:
             if a in pts and b in pts:
-                cv2.line(frame, pts[a], pts[b], (80, 180, 255), 2)
+                cv2.line(frame, pts[a], pts[b], (224, 224, 224), 2)
+        for px, py in pts.values():
+            cv2.circle(frame, (px, py), 3, (224, 224, 224), 2)
+            cv2.circle(frame, (px, py), 2, (0, 0, 255), 2)
     cv2.rectangle(frame, (8, 8), (w - 8, 78), (20, 12, 40), -1)
     cv2.putText(frame, label[:48], (16, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 240, 220), 2)
     cv2.putText(frame, "R1 pose (imitate)  |  E-stop in browser", (16, 66), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (180, 180, 200), 1)

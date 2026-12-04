@@ -24,6 +24,9 @@ class FrameSource:
         self.jpeg = PLACEHOLDER_JPEG
         self.label = "无摄像头（仿真画面）"
         self.mirror = mirror
+        self.natural_preview = False
+        self.raw_frame = None
+        self._pending_raw = None
         self.overlay_preview = False
         self._raw_jpeg = PLACEHOLDER_JPEG
         self._overlay_jpeg = b""
@@ -48,20 +51,27 @@ class FrameSource:
     def _loop(self) -> None:
         while not self._stop.is_set():
             frame = self._read()
-            jpeg = _encode(shrink_frame(frame)) if frame is not None else PLACEHOLDER_JPEG
+            raw = self._pending_raw if frame is not None else None
+            preview = raw if self.natural_preview and self.mirror and raw is not None else frame
+            jpeg = _encode(shrink_frame(preview)) if preview is not None else PLACEHOLDER_JPEG
             with self._lock:
                 if frame is not None:
                     self.frame = frame
+                    self.raw_frame = raw if raw is not None else frame
                 self._raw_jpeg = jpeg
                 self.jpeg = self._pick_jpeg()
             time.sleep(0.04)
 
     def _read(self):
         if self._cap is None:
-            return _synthetic_frame()
+            frame = _synthetic_frame()
+            self._pending_raw = frame
+            return frame
         ok, frame = self._cap.read()
         if not ok or frame is None:
+            self._pending_raw = None
             return None
+        self._pending_raw = frame
         if self.mirror:
             import cv2
 
@@ -71,6 +81,13 @@ class FrameSource:
     def snapshot(self):
         with self._lock:
             return self.frame, self.jpeg
+
+    def scene_frame(self, *, natural: bool = False):
+        """手势仍用镜像帧。校园识别要看封面文字，笔记本画面改回未镜像的一帧。"""
+        with self._lock:
+            if natural and self.mirror and self.raw_frame is not None:
+                return self.raw_frame
+            return self.frame
 
     def set_preview_jpeg(self, jpeg: bytes) -> None:
         with self._lock:

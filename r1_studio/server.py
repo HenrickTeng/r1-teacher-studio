@@ -141,6 +141,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return self._json(200, self.session.import_skill_pack(raw))
             if path == "/api/python/run":
                 return self._json(200, self.session.run_python(str(payload.get("source") or "")))
+            if path == "/api/llm/ask":
+                return self._json(200, self.session.llm_ask(str(payload.get("question") or ""), str(payload.get("system") or "")))
             if path == "/api/wrestle/cleared":
                 return self._json(200, self.session.clear_wrestle_reboot())
         except Exception as error:

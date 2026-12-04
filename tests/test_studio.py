@@ -3,7 +3,7 @@ from __future__ import annotations
 from r1_studio.gestures import GesturePilot, classify_hand, palm_to_twist
 from r1_studio.programs import ProgramError, compile_blocks, load_program, validate_group_name
 from r1_studio.teleop import keys_to_twist, twist_duration
-from r1_studio.vision import Detection, is_vision_intent, summarize_detections
+from r1_studio.vision import Detection, is_vision_intent, local_campus_reply, summarize_detections
 from r1_agent.catalog import load_catalog
 from r1_agent.executor import Executor, SimulatedBackend
 from r1_studio.programs import apply_custom_groups
@@ -118,6 +118,32 @@ def test_body_shapes_and_r1_pilot():
     assert cheer.kind == "cheer"
 
 
+def test_green_ball_in_front_beats_furniture_guesses():
+    import cv2
+    import numpy as np
+
+    from r1_studio.vision import detect_color_ball, prefer_held_object
+
+    frame = np.full((240, 320, 3), 40, dtype=np.uint8)
+    cv2.circle(frame, (160, 120), 42, (40, 180, 40), -1)
+    held = detect_color_ball(frame)
+    assert held is not None
+    assert held.label == "green ball"
+    shown = prefer_held_object(
+        [
+            Detection("tv", 0.53, (0.2, 0.1, 0.8, 0.9)),
+            Detection("chair", 0.39, (0.0, 0.4, 0.4, 1.0)),
+            Detection("donut", 0.31, (0.4, 0.3, 0.7, 0.7)),
+        ],
+        held,
+    )
+    labels = [item.label for item in shown]
+    assert "green ball" in labels
+    assert "tv" not in labels
+    assert "chair" not in labels
+    assert "donut" not in labels
+
+
 def test_laptop_frame_source_mirrors_preview():
     import numpy as np
 
@@ -137,6 +163,11 @@ def test_laptop_frame_source_mirrors_preview():
     assert flipped is not None
     assert int(flipped[0, -1, 0]) == 255
     assert int(flipped[0, 0, 0]) == 0
+    source.frame = flipped
+    source.raw_frame = source._pending_raw
+    natural = source.scene_frame(natural=True)
+    assert int(natural[0, 0, 0]) == 255
+    assert int(source.scene_frame(natural=False)[0, -1, 0]) == 255
 
 
 def test_overlay_preview_does_not_overwrite_jpeg():
@@ -408,6 +439,29 @@ def test_vision_intent_and_summary():
     assert "没有认出" in empty
     text = summarize_detections([Detection("backpack", 0.9), Detection("bottle", 0.8)])
     assert "书包" in text
+    held = summarize_detections([
+        Detection("person", 0.76, (0.1, 0.0, 0.8, 1.0)),
+        Detection("cell phone", 0.43, (0.4, 0.3, 0.6, 0.5)),
+    ])
+    assert "person" not in held
+    assert "手机" in held
+    assert "同学你好" in held
+    assert Detection("tv", 0.4).title_zh == "电视"
+    assert Detection("green ball", 0.8).title_zh == "绿色的球"
+    assert Detection("unknown widget", 0.4).title_zh == "物品"
+    book = local_campus_reply(
+        [Detection("person", 0.8, (0.0, 0.0, 0.9, 1.0)), Detection("tv", 0.39, (0.3, 0.2, 0.7, 0.8))],
+        question="这本书该放在哪里",
+    )
+    assert "书" in book
+    assert "tv" not in book
+    assert "同学你好" in book
+    crowd = summarize_detections([
+        Detection("person", 0.8, (0.0, 0.0, 0.4, 1.0)),
+        Detection("person", 0.7, (0.55, 0.0, 0.95, 1.0)),
+    ])
+    assert "同学们好" in crowd
+    assert "举到面前" in crowd
 
 
 def test_campus_prompt_library_vs_guess():

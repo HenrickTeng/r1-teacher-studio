@@ -134,6 +134,11 @@ def validate_workflow(steps: list, groups: Mapping[str, dict], *, depth: int = 0
             if seconds < 0.1 or seconds > 10:
                 raise SkillError("等待要在 0.1～10 秒之间。")
             continue
+        if kind == "say":
+            text = str(step.get("text") or "").strip()
+            if not text or len(text) > 40:
+                raise SkillError("说话要写 1～40 个字。")
+            continue
         if kind == "for":
             if depth + 1 >= MAX_NEST:
                 raise SkillError("循环最多嵌套 3 层。")
@@ -185,6 +190,9 @@ def expand_workflow(steps: list, groups: Mapping[str, dict], catalog: Catalog) -
                 raise SkillError("真机不判断 if 条件。请去掉判断后再运行；导出的技能包仍会保留 if。")
             if kind == "wait":
                 planned.append({"kind": "wait", "seconds": float(step["seconds"])})
+                continue
+            if kind == "say":
+                planned.append({"kind": "say", "text": str(step["text"]).strip()})
                 continue
             if kind == "for":
                 for _ in range(int(step["times"])):
@@ -280,6 +288,8 @@ def _render_py(steps: list, indent: int = 1) -> list[str]:
     for step in steps:
         if step.get("kind") == "wait":
             lines.append(f"{pad}robot.wait({float(step['seconds']):g})")
+        elif step.get("kind") == "say":
+            lines.append(f"{pad}robot.say({json.dumps(str(step.get('text') or ''), ensure_ascii=False)})")
         elif step.get("kind") == "for":
             var_name = str(step.get("var") or step.get("varName") or "i")
             lines.append(f"{pad}for {var_name} in range({int(step['times'])}):")
@@ -309,6 +319,8 @@ def _label_steps(steps: list, groups: Mapping[str, dict]) -> list:
                     "else": _label_steps(step.get("else") or [], groups),
                 }
             )
+        elif kind == "say":
+            labeled.append({"kind": "say", "text": str(step.get("text") or "").strip()})
         elif kind == "action":
             source = "custom" if step.get("source") == "custom" else "builtin"
             action_id = str(step.get("id") or "")
@@ -542,6 +554,18 @@ def compile_python(source: str, catalog: Catalog) -> list[dict]:
         if name == "stop":
             planned.append({"kind": "catalog", "action": catalog.actions["stop_move"]})
             break
+        if name == "say":
+            text = args.strip().strip("\"'“”")
+            if not text or len(text) > 40:
+                raise SkillError(f"第 {index} 行：say 要写 1～40 个字。")
+            planned.append({"kind": "say", "text": text})
+            continue
+        if name == "wait":
+            seconds = _numeric(args, "seconds", 1.0)
+            if seconds < 0.1 or seconds > 10:
+                raise SkillError(f"第 {index} 行：wait 要在 0.1～10 秒之间。")
+            planned.append({"kind": "wait", "seconds": seconds})
+            continue
         if name == "sit":
             raise SkillError(f"第 {index} 行：真机不执行坐下。")
         if name == "move":

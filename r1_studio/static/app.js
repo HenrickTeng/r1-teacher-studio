@@ -16,7 +16,11 @@ const FEATURE_NAMES = {
   teleop: "键盘遥控",
   gesture: "手势操作",
   vision: "校园识别",
-  blocks: "图形化编程",
+  blocks: "流程图",
+  skilllab: "技能封装",
+  python: "Python",
+  llmskill: "大模型技能",
+  stereo: "左右眼",
   agent: "语音问答",
   greet: "近距迎宾",
   imitate: "动作模仿",
@@ -29,7 +33,7 @@ const ACTIVITY_NAMES = {
   keyboard: "键盘遥控",
   gesture: "手势操作",
   vision: "校园识别",
-  blocks: "图形化编程",
+  blocks: "流程图",
   agent: "语音问答",
   greet: "近距迎宾",
   imitate: "动作模仿",
@@ -434,12 +438,19 @@ async function inspectBlocks(index) {
 function showTab(name) {
   state.tab = name;
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-  ["teleop", "gesture", "vision", "blocks", "agent", "greet", "imitate", "skills", "wrestle", "classroom"].forEach((id) => {
+  ["teleop", "gesture", "vision", "blocks", "agent", "greet", "imitate", "skills", "wrestle", "classroom", "skilllab", "python", "llmskill", "stereo"].forEach((id) => {
     $("panel-" + id).classList.toggle("hidden", id !== name);
   });
   if ($("recog")) $("recog").classList.toggle("hidden", name !== "gesture" && name !== "greet");
   if ($("speed-line")) $("speed-line").classList.toggle("hidden", name === "gesture");
   if ($("campus-api")) $("campus-api").classList.toggle("hidden", name !== "vision");
+  document.body.classList.toggle("tab-wide", ["blocks", "skilllab", "python", "llmskill", "stereo"].includes(name));
+  document.querySelectorAll(".stage-view").forEach((img) => {
+    const panel = img.closest(".panel");
+    const on = panel && !panel.classList.contains("hidden");
+    if (on && !img.getAttribute("src")) img.src = "/video.mjpg";
+    if (!on) img.removeAttribute("src");
+  });
 }
 
 function sleep(ms) {
@@ -871,7 +882,7 @@ if ($("upload-skill")) $("upload-skill").onchange = async (event) => {
   renderSkillSteps();
   if (data.motions) renderMotionLibrary(data.motions);
 };
-$("python-run").onclick = async () => {
+if ($("python-run")) $("python-run").onclick = async () => {
   paintState(await api("/api/python/run", { source: $("python-source").value }));
 };
 $("start-wrestle").onclick = () => startFeature("wrestle");

@@ -68,8 +68,101 @@ COCO_TO_LOST = {
     "clock": ("其他", "时钟或手表"),
     "tie": ("衣物", "领带或衣物"),
     "teddy bear": ("玩具", "毛绒玩具"),
-    "sports ball": ("其他", "球类"),
+    "sports ball": ("球类", "球"),
     "bottle cap": ("水瓶", "瓶盖"),
+    "green ball": ("球类", "绿色的球"),
+    "red ball": ("球类", "红色的球"),
+    "orange ball": ("球类", "橙色的球"),
+    "yellow ball": ("球类", "黄色的球"),
+    "blue ball": ("球类", "蓝色的球"),
+    "purple ball": ("球类", "紫色的球"),
+}
+
+# 近距离举着纯色球时，检测器常把它猜成电视、椅子、甜甜圈。这些低分结果让路。
+_HELD_NOISE = {"tv", "chair", "couch", "dining table", "bed", "donut", "cake", "pizza", "toilet"}
+
+# EfficientDet 的 COCO 类别。物品列表只显示中文，不再回落成英文标签。
+COCO_ZH = {
+    "person": "人",
+    "bicycle": "自行车",
+    "car": "汽车",
+    "motorcycle": "摩托车",
+    "airplane": "飞机",
+    "bus": "公交车",
+    "train": "火车",
+    "truck": "卡车",
+    "boat": "船",
+    "traffic light": "红绿灯",
+    "fire hydrant": "消防栓",
+    "stop sign": "停止标志",
+    "parking meter": "停车计时器",
+    "bench": "长椅",
+    "bird": "鸟",
+    "cat": "猫",
+    "dog": "狗",
+    "horse": "马",
+    "sheep": "羊",
+    "cow": "牛",
+    "elephant": "大象",
+    "bear": "熊",
+    "zebra": "斑马",
+    "giraffe": "长颈鹿",
+    "backpack": "书包",
+    "umbrella": "雨伞",
+    "handbag": "手提包",
+    "tie": "领带",
+    "suitcase": "行李箱",
+    "frisbee": "飞盘",
+    "skis": "滑雪板",
+    "snowboard": "单板滑雪板",
+    "sports ball": "球",
+    "kite": "风筝",
+    "baseball bat": "棒球棒",
+    "baseball glove": "棒球手套",
+    "skateboard": "滑板",
+    "surfboard": "冲浪板",
+    "tennis racket": "网球拍",
+    "bottle": "水瓶",
+    "wine glass": "杯子",
+    "cup": "杯子",
+    "fork": "叉子",
+    "knife": "刀子",
+    "spoon": "勺子",
+    "bowl": "碗",
+    "banana": "香蕉",
+    "apple": "苹果",
+    "sandwich": "三明治",
+    "orange": "橙子",
+    "broccoli": "西兰花",
+    "carrot": "胡萝卜",
+    "hot dog": "热狗",
+    "pizza": "披萨",
+    "donut": "甜甜圈",
+    "cake": "蛋糕",
+    "chair": "椅子",
+    "couch": "沙发",
+    "potted plant": "盆栽",
+    "bed": "床",
+    "dining table": "餐桌",
+    "toilet": "马桶",
+    "tv": "电视",
+    "laptop": "笔记本电脑",
+    "mouse": "鼠标",
+    "remote": "遥控器",
+    "keyboard": "键盘",
+    "cell phone": "手机",
+    "microwave": "微波炉",
+    "oven": "烤箱",
+    "toaster": "烤面包机",
+    "sink": "水槽",
+    "refrigerator": "冰箱",
+    "book": "书本",
+    "clock": "时钟",
+    "vase": "花瓶",
+    "scissors": "剪刀",
+    "teddy bear": "毛绒玩具",
+    "hair drier": "吹风机",
+    "toothbrush": "牙刷",
 }
 
 
@@ -87,7 +180,9 @@ class Detection:
     @property
     def title_zh(self) -> str:
         mapped = COCO_TO_LOST.get(self.label.lower())
-        return mapped[1] if mapped else self.label
+        if mapped:
+            return mapped[1]
+        return COCO_ZH.get(self.label.lower(), "物品")
 
 
 def is_vision_intent(text: str) -> bool:
@@ -113,6 +208,10 @@ def campus_system_prompt(campus_context: str) -> str:
         "没有馆藏平面时：先说物品类型（如语文课本、水瓶），再给合理寻找方向"
         "（教学楼、班级图书角、失物招领处、问老师），并说明这是根据常识的建议。"
         "有图书馆平面时：书按学科放到对应楼层区域；水杯书包雨伞等非图书交还书处失物柜。"
+        "画面里的人是来问问题的同学，不是失物。不要说看到了 person，不要把人登记成失物。"
+        "有两位及以上同学、又没有举起的物品时，只说：同学们好。请把需要我识别的东西举到面前。"
+        "有多位同学并且看清了举起的物品时，先说同学们好，再只说那件物品。"
+        "只有一位同学并且看清了物品时，先说同学你好，再只描述那件物品。"
     )
     context = (campus_context or "").strip()
     if context:
@@ -120,20 +219,87 @@ def campus_system_prompt(campus_context: str) -> str:
     return rules + "\n\n【校园背景】未提供具体场所平面。不要编造楼层房间号。"
 
 
+def _iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0:
+        return 0.0
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = area_a + area_b - inter
+    return inter / union if union else 0.0
+
+
+def count_people(items: list[Detection], *, min_score: float = 0.35) -> int:
+    """重叠很大的人框算同一个人。举手的同学仍算一位，不会被当成失物。"""
+    boxes = [
+        item.box
+        for item in items
+        if item.label.lower() == "person" and item.score >= min_score
+    ]
+    boxes.sort(key=lambda box: (box[2] - box[0]) * (box[3] - box[1]), reverse=True)
+    kept: list[tuple[float, float, float, float]] = []
+    for box in boxes:
+        if all(_iou(box, other) < 0.45 for other in kept):
+            kept.append(box)
+    return len(kept)
+
+
+def lost_objects(items: list[Detection], *, min_score: float = 0.35) -> list[Detection]:
+    objects = [item for item in items if item.label.lower() != "person" and item.score >= min_score]
+    objects.sort(key=lambda item: item.score, reverse=True)
+    return objects
+
+
 def campus_user_text(question: str, detections: list[Detection]) -> str:
     asked = (question or "").strip() or "请看眼前画面：这是什么？如果是校园物品，说明类型，以及可以怎么处理或去哪。"
-    labels = "、".join(f"{item.title_zh}({item.category})" for item in detections[:6]) or "本地检测器没有给出标签"
-    return f"同学问：{asked}\n本地检测参考（可与画面不一致）：{labels}"
+    objects = lost_objects(detections, min_score=0.0)
+    labels = "、".join(f"{item.title_zh}({item.category})" for item in objects[:6]) or "没有认出举起的物品"
+    people = count_people(detections)
+    who = "没有看到同学" if people == 0 else f"大约 {people} 位同学在镜头前"
+    return f"同学问：{asked}\n画面情况：{who}。人不是失物。\n本地检测参考（可与画面不一致）：{labels}"
 
 
 def summarize_detections(items: list[Detection], *, min_score: float = 0.35) -> str:
-    kept = [item for item in items if item.score >= min_score]
-    if not kept:
-        return "这一帧里我没有认出常见的校园失物。请把物品放在镜头中间，再试一次。"
-    kept.sort(key=lambda item: item.score, reverse=True)
-    top = kept[0]
-    extra = [item.title_zh for item in kept[1:3] if item.category != top.category]
-    line = f"我看到最可能是{top.title_zh}，属于{top.category}类失物。"
+    return local_campus_reply(items, min_score=min_score)
+
+
+_SCREEN_LIKE = {"tv", "laptop", "cell phone", "remote"}
+
+
+def _asked_about_book(question: str) -> bool:
+    compact = re.sub(r"\s+", "", question or "")
+    return any(word in compact for word in ("书", "课本", "作业"))
+
+
+def local_campus_reply(items: list[Detection], *, min_score: float = 0.35, question: str = "") -> str:
+    people = count_people(items, min_score=min_score)
+    objects = lost_objects(items, min_score=min_score)
+    if _asked_about_book(question):
+        top = objects[0].label.lower() if objects else ""
+        if top != "book" and top in {"", *_SCREEN_LIKE}:
+            if people >= 2:
+                return "同学们好。你们举着的我先按书来认。请把封面正对镜头，一次举一本。"
+            if people == 1:
+                return "同学你好。你举着的我先按书来认。请把封面正对镜头，字要能看清。"
+            return "我先按书来认。请把封面正对镜头，字要能看清。"
+    if people >= 2 and not objects:
+        return "同学们好。请把需要我识别的东西举到面前，一次举一件就好。"
+    if people == 1 and not objects:
+        return "同学你好。请把要我识别的东西举到镜头前面。"
+    if not objects:
+        return "这一帧里我没有认出常见的校园失物。请把物品举到镜头前面，再试一次。"
+    top = objects[0]
+    extra = [item.title_zh for item in objects[1:3] if item.category != top.category]
+    if people >= 2:
+        line = f"同学们好。举在前面的看起来是{top.title_zh}，属于{top.category}类失物。"
+    elif people == 1:
+        line = f"同学你好。你举着的看起来是{top.title_zh}，属于{top.category}类失物。"
+    else:
+        line = f"我看到最可能是{top.title_zh}，属于{top.category}类失物。"
     if extra:
         line += "另外还看到" + "、".join(extra) + "。"
     line += "请到失物招领处登记，不要把别人的东西带走。"
@@ -168,7 +334,12 @@ def ask_campus(
     key = (api_key or load_deepseek_key() or os.getenv("VLM_API_KEY") or "").strip()
     url = api_url or os.getenv("VLM_API_URL") or load_deepseek_url()
     name = (model or os.getenv("VLM_MODEL") or load_deepseek_model()).strip()
-    draft = summarize_detections(detections)
+    ask_campus.last_error = ""
+    draft = local_campus_reply(detections, question=question)
+    people = count_people(detections)
+    objects = lost_objects(detections)
+    if people >= 2 and not objects:
+        return draft
     if not key:
         return draft
     system = campus_system_prompt(campus_context)
@@ -197,12 +368,25 @@ def ask_campus(
         ]
         try:
             return _chat_complete(vision_messages, api_key=key, api_url=url, model=name) or draft
+        except error.HTTPError as exc:
+            ask_campus.last_error = _vision_http_error(exc)
+            return draft
         except (error.URLError, TimeoutError, KeyError, json.JSONDecodeError, IndexError, TypeError, OSError):
-            pass
+            ask_campus.last_error = "校园识图没有连上，这次只能用本地检测。"
     try:
         return _chat_complete(text_messages, api_key=key, api_url=url, model=name) or draft
-    except (error.URLError, TimeoutError, KeyError, json.JSONDecodeError, IndexError, TypeError, OSError):
+    except error.HTTPError as exc:
+        ask_campus.last_error = _vision_http_error(exc)
         return draft
+    except (error.URLError, TimeoutError, KeyError, json.JSONDecodeError, IndexError, TypeError, OSError):
+        ask_campus.last_error = ask_campus.last_error or "校园识图没有连上，这次只能用本地检测。"
+        return draft
+
+
+def _vision_http_error(exc: error.HTTPError) -> str:
+    if exc.code in (401, 403):
+        return "校园识图接口拒绝了当前密钥，这次只能用本地检测。请在本页重新保存有效密钥。"
+    return f"校园识图接口返回 {exc.code}，这次只能用本地检测。"
 
 
 def enrich_reply_deepseek(labels: list[str], draft: str) -> str:
@@ -240,6 +424,30 @@ class MediaPipeObjectDetector:
         self._mp = mp
 
     def detect_bgr(self, frame) -> list[Detection]:
+        items = self._detect_once(frame)
+        height, width = frame.shape[:2]
+        if width < 80 or height < 80:
+            return items
+        frac = 0.7
+        crop_w, crop_h = int(width * frac), int(height * frac)
+        x0, y0 = (width - crop_w) // 2, (height - crop_h) // 2
+        crop = frame[y0 : y0 + crop_h, x0 : x0 + crop_w]
+        for item in self._detect_once(crop):
+            items.append(
+                Detection(
+                    label=item.label,
+                    score=item.score,
+                    box=(
+                        (item.box[0] * crop_w + x0) / width,
+                        (item.box[1] * crop_h + y0) / height,
+                        (item.box[2] * crop_w + x0) / width,
+                        (item.box[3] * crop_h + y0) / height,
+                    ),
+                )
+            )
+        return _merge_detections(items)
+
+    def _detect_once(self, frame) -> list[Detection]:
         import cv2
 
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -263,6 +471,98 @@ class MediaPipeObjectDetector:
                 )
             )
         return items
+
+
+def _merge_detections(items: list[Detection]) -> list[Detection]:
+    kept: list[Detection] = []
+    for item in sorted(items, key=lambda one: one.score, reverse=True):
+        if any(item.label.lower() == other.label.lower() and _iou(item.box, other.box) > 0.45 for other in kept):
+            continue
+        kept.append(item)
+    return kept[:8]
+
+
+def _hue_ball_label(hue: float) -> str:
+    if hue < 10 or hue >= 170:
+        return "red ball"
+    if hue < 22:
+        return "orange ball"
+    if hue < 35:
+        return "yellow ball"
+    if hue < 90:
+        return "green ball"
+    if hue < 130:
+        return "blue ball"
+    return "purple ball"
+
+
+def detect_color_ball(frame) -> Detection | None:
+    """举在镜头中间的纯色球。通用检测器经常把它认成家具或食物。"""
+    try:
+        import cv2
+        import numpy as np
+    except Exception:
+        return None
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return None
+    height, width = frame.shape[:2]
+    if width < 40 or height < 40:
+        return None
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (0, 90, 50), (180, 255, 255))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    best: Detection | None = None
+    best_score = 0.0
+    frame_area = float(width * height)
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        if area < 0.006 * frame_area or area > 0.30 * frame_area:
+            continue
+        peri = cv2.arcLength(contour, True)
+        if peri <= 0:
+            continue
+        circularity = 4 * 3.1416 * area / (peri * peri)
+        if circularity < 0.55:
+            continue
+        x, y, bw, bh = cv2.boundingRect(contour)
+        if bw < 14 or bh < 14 or not 0.65 <= bw / float(bh) <= 1.5:
+            continue
+        moments = cv2.moments(contour)
+        if moments["m00"] <= 0:
+            continue
+        cx = moments["m10"] / moments["m00"]
+        cy = moments["m01"] / moments["m00"]
+        if abs(cx - width / 2) > width * 0.34 or abs(cy - height * 0.48) > height * 0.38:
+            continue
+        roi = hsv[y : y + bh, x : x + bw]
+        if roi.size == 0:
+            continue
+        score = min(0.93, 0.58 + circularity * 0.3)
+        if score <= best_score:
+            continue
+        best_score = score
+        best = Detection(
+            label=_hue_ball_label(float(np.median(roi[:, :, 0]))),
+            score=score,
+            box=(x / width, y / height, (x + bw) / width, (y + bh) / height),
+        )
+    return best
+
+
+def prefer_held_object(items: list[Detection], held: Detection | None) -> list[Detection]:
+    if held is None:
+        return items
+    kept = [
+        item
+        for item in items
+        if not (item.label.lower() in _HELD_NOISE and item.score < 0.72)
+    ]
+    kept.append(held)
+    kept.sort(key=lambda item: item.score, reverse=True)
+    return kept
 
 
 def person_boxes(items: list[Detection], *, min_score: float = 0.25) -> list[tuple[float, float, float, float]]:

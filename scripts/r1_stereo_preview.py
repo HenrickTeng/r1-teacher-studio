@@ -21,15 +21,17 @@ PAGE = """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8"/>
 <title>R1 左右眼试看</title>
 <style>
-body { font-family: sans-serif; background:#1b1033; color:#f4eefe; margin:0; }
+body { font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; background:#f0f4ff; color:#0f172a; margin:0; }
 header, .tools { padding:12px 16px; }
-.row { display:flex; flex-wrap:nowrap; gap:8px; padding:0 12px 16px; align-items:flex-start; }
-figure { margin:0; flex:1.21 1 0; min-width:0; background:#2c1658; border-radius:12px; padding:8px; }
+header { background:rgba(255,255,255,.88); border-bottom:1px solid #e2e8f0; backdrop-filter:blur(14px); }
+.row { display:flex; flex-wrap:nowrap; gap:12px; padding:12px 16px 16px; align-items:flex-start; }
+figure { margin:0; flex:1.21 1 0; min-width:0; background:#fff; border-radius:16px; padding:8px; box-shadow:0 0 0 1px #e2e8f0, 0 12px 32px -18px rgba(76,29,149,.28); }
 figure.depth { flex:0.85 1 0; }
-img, canvas { width:100%; height:auto; background:#000; border-radius:8px; display:block; touch-action:none; cursor:crosshair; }
+img, canvas { width:100%; height:auto; background:#0f172a; border-radius:12px; display:block; touch-action:none; cursor:crosshair; }
 figcaption { font-size:14px; margin-top:6px; }
-small { color:#cbb7ef; }
-button { background:#7c4dff; color:#fff; border:0; border-radius:8px; padding:8px 14px; margin-right:8px; font-size:15px; }
+small { color:#64748b; }
+button { background:#0f172a; color:#fff; border:0; border-radius:12px; height:40px; padding:0 14px; margin-right:8px; font-size:14px; font-weight:600; }
+button:hover { background:#334155; }
 button:disabled { opacity:0.45; }
 </style></head>
 <body>
