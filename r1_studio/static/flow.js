@@ -35,6 +35,7 @@ window.R1_BLOCKS = [
   const MIME = "application/x-skillpack-block";
   const MAX_STEPS = 40;
   const MAX_NEST = 3;
+  let packId = "";
   let steps = [];
   let motions = [];
   let motionsKey = "";
@@ -441,10 +442,19 @@ window.R1_BLOCKS = [
         if (step.cond === "camera_person_near") {
           head.appendChild(stepper(step.meters || 2, 0.5, 10, 0.5, "米内", (value, redraw) => commitParam(step, "meters", value, redraw !== false)));
         }
-        head.appendChild(toolButton(step.simBranch === "else" ? "走「否则」" : "走「如果」", false, () => {
-          step.simBranch = step.simBranch === "else" ? "then" : "else";
-          render();
-        }));
+        if (step.cond === "camera_near" || step.cond === "camera_person" || step.cond === "camera_person_near") {
+          const live = document.createElement("span");
+          live.className = "hint";
+          live.textContent = step.cond === "camera_person"
+            ? "运行时看摄像头"
+            : "按偏近判断，不保证正好是这个米数。宁可早点停，也不要靠到人。";
+          head.appendChild(live);
+        } else {
+          head.appendChild(toolButton(step.simBranch === "else" ? "走「否则」" : "走「如果」", false, () => {
+            step.simBranch = step.simBranch === "else" ? "then" : "else";
+            render();
+          }));
+        }
       }
       head.appendChild(tools(slot, list.length));
       card.appendChild(head);
@@ -563,7 +573,7 @@ window.R1_BLOCKS = [
     card.appendChild(toolButton("去掉", false, () => { trigger = null; renderPalette(); render(); }));
     const noteLine = document.createElement("p");
     noteLine.className = "hint";
-    noteLine.textContent = "这块挂在技能最上面，点运行会直接做下面的积木。它会写进技能包。";
+    noteLine.textContent = "这块挂在技能最上面。点运行会先等这里的条件，等到了才做下面的积木。它也会写进技能包。";
     card.appendChild(noteLine);
     return card;
   }
@@ -586,34 +596,91 @@ window.R1_BLOCKS = [
     }
     try {
       const title = ($("flow-title").value || "这个 Skill").trim();
+      const hat = triggerPayload();
+      const waiting = hat && hat.kind === "voice"
+        ? `先等麦克风听到「${hat.wake || "唤醒词"}」，再运行「${title}」。`
+        : hat && hat.kind === "vision"
+          ? `先等摄像头看到目标，再运行「${title}」。`
+          : `运行这个 Skill「${title}」。`;
       const go = await confirmChoice({
         title: "运行这个 Skill",
-        body: `运行这个 Skill「${title}」。`,
+        body: waiting,
         yes: "运行这个 Skill",
         no: "取消",
       });
       if (!go) return;
-      err.textContent = "正在运行这个 Skill…";
-      const { data } = await post("/api/skill/run", { workflow: steps });
+      err.textContent = hat && hat.kind === "voice"
+        ? `正在听「${hat.wake || "唤醒词"}」，听到以后才做后面的积木…`
+        : hat && hat.kind === "vision"
+          ? "正在看摄像头，看到以后才做后面的积木…"
+          : "正在运行这个 Skill…";
+      const { data } = await post("/api/skill/run", { workflow: steps, trigger: hat });
       err.textContent = data.error || data.reply || "这个 Skill 已运行完。";
     } finally {
       window.R1SkillRun.release();
     }
   };
-  $("flow-export").onclick = async () => {
-    const { res, data } = await post("/api/skill/export", {
+  function skillBody() {
+    return {
+      id: packId,
       title: $("flow-title").value || "技能",
       description: "",
       workflow: steps,
       trigger: triggerPayload(),
+    };
+  }
+  async function refreshLibrarySelect() {
+    const box = $("flow-library");
+    if (!box) return;
+    const res = await fetch("/api/skill/library");
+    const data = await res.json().catch(() => ({}));
+    const current = box.value;
+    box.innerHTML = "";
+    const empty = document.createElement("option");
+    empty.value = "";
+    empty.textContent = (data.skills || []).length ? "本机技能库" : "技能库是空的";
+    box.appendChild(empty);
+    const titles = (data.skills || []).map((item) => item.name);
+    (data.skills || []).forEach((item) => {
+      const option = document.createElement("option");
+      option.value = item.id;
+      const repeated = titles.filter((name) => name === item.name).length > 1;
+      option.textContent = repeated ? `${item.name}（${item.id}）` : item.name;
+      box.appendChild(option);
     });
-    if (!res.ok) { $("flow-error").textContent = data.error || "导出失败"; return; }
+    if ([...box.options].some((option) => option.value === current)) box.value = current;
+    if (window.R1Project && window.R1Project.refreshLibrary) window.R1Project.refreshLibrary();
+  }
+  async function keepInLibrary() {
+    const { data } = await post("/api/skill/library/save", skillBody());
+    if (!data.ok) return data.error || "没有存进本机技能库。";
+    packId = data.id || packId;
+    await refreshLibrarySelect();
+    return `已存到本机技能库「${data.name}」（${data.id}）。同名标题会各存一份。`;
+  }
+  $("flow-export").onclick = async () => {
+    const err = $("flow-error");
+    const note = await keepInLibrary();
+    const { res, data } = await post("/api/skill/export", skillBody());
+    if (!res.ok) { err.textContent = data.error || note || "导出失败"; return; }
     const blob = await res.blob();
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = ($("flow-title").value || "skill") + ".zip";
+    link.download = (packId || "skill") + ".zip";
     link.click();
+    err.textContent = note + " 同时下载了一份 zip。";
   };
+  if ($("flow-library-open")) {
+    $("flow-library-open").onclick = async () => {
+      const name = $("flow-library").value;
+      const err = $("flow-error");
+      if (!name) { err.textContent = "先在列表里选一个本机技能。"; return; }
+      const { data } = await post("/api/skill/library/load", { name });
+      if (!data.ok && !data.workflow) { err.textContent = data.error || "打不开。"; return; }
+      window.R1Flow.load(data);
+      err.textContent = data.reply || `已打开「${name}」。`;
+    };
+  }
   $("flow-import").onchange = (event) => {
     const file = event.target.files && event.target.files[0];
     event.target.value = "";
@@ -621,6 +688,7 @@ window.R1_BLOCKS = [
   };
   window.R1Flow = {
     load(data) {
+      packId = data.id || "";
       $("flow-title").value = data.title || "";
       steps = JSON.parse(JSON.stringify(data.workflow || []));
       trigger = readTrigger(data.trigger);
@@ -646,6 +714,7 @@ window.R1_BLOCKS = [
       renderPalette();
       render();
     },
+    keepInLibrary,
     setMotions(items) {
       const key = JSON.stringify((items || []).map((item) => [item.id, item.name, item.frames]));
       if (key === motionsKey) return;
@@ -677,4 +746,5 @@ window.R1_BLOCKS = [
   window.R1Blocks = { show: showBlocksView };
   renderPalette();
   render();
+  refreshLibrarySelect();
 })();

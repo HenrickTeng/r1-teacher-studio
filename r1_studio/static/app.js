@@ -43,7 +43,10 @@ const SKILL_BUILTINS = (window.R1_BLOCKS || []).map((block) => [block.id, block.
 
 const motionDraft = { id: "", name: "", frames: [], lastCapture: 0 };
 const skillSteps = [];
-const PYTHON_SAMPLE = `# 和平台一样：循环会先展开成一条条 robot 指令
+const PYTHON_SAMPLE = `# 可用指令：robot.stand() move(vx, seconds) turn(degrees) wave(times) raise_hand() salute() nod(times) stop() say("话") wait(seconds)
+# sit() 真机不执行。stand() 只把双臂收回准备姿态。循环会先展开成一条条 robot 指令。
+# move：vx 为正前进，为负后退。要写 ±0.5，1 秒大约一步。vx=0.2 走 1 秒只会倾一下，迈不出步。
+# turn：degrees 为正左转，为负右转。例如 90 是左转 90 度，-90 是右转 90 度。
 robot.stand()
 for guest in range(2):
     robot.wave(times=1)
@@ -358,6 +361,55 @@ function paintTeleopHud() {
     : "已开始：请先点一下 QWEASD 格子（格子会亮），再按键盘。切走浏览器再切回来也是为了重新点进这一页。";
 }
 
+const PROBE_PRESETS = {
+  forward: { vx: 0.5, vy: 0, omega: 0, duration: 1 },
+  back: { vx: -0.5, vy: 0, omega: 0, duration: 1 },
+  left: { vx: 0, vy: 0.5, omega: 0, duration: 1 },
+  right: { vx: 0, vy: -0.5, omega: 0, duration: 1 },
+};
+
+function fillProbe(preset) {
+  $("probe-vx").value = String(preset.vx);
+  $("probe-vy").value = String(preset.vy);
+  $("probe-omega").value = String(preset.omega);
+  $("probe-duration").value = String(preset.duration);
+}
+
+if ($("probe-send")) {
+  document.querySelectorAll("[data-probe]").forEach((button) => {
+    button.onclick = () => fillProbe(PROBE_PRESETS[button.dataset.probe]);
+  });
+  $("probe-send").onclick = async () => {
+    const vx = Number($("probe-vx").value);
+    const vy = Number($("probe-vy").value);
+    const omega = Number($("probe-omega").value);
+    const duration = Number($("probe-duration").value);
+    if (![vx, vy, omega, duration].every(Number.isFinite)) {
+      $("probe-result").textContent = "四个数都要填成数字。";
+      return;
+    }
+    if (!window.R1SkillRun.hold()) {
+      $("probe-result").textContent = "上一条还在运行。这次点击已忽略，不会再排队。";
+      return;
+    }
+    try {
+      const go = await confirmChoice({
+        title: "发送这一次",
+        body: `发给机器人 SetVelocity(${vx}, ${vy}, ${omega}, ${duration} 秒)。走完就停。`,
+        yes: "发送这一次",
+        no: "取消",
+      });
+      if (!go) return;
+      $("probe-result").textContent = "正在发送…";
+      const data = await api("/api/loco/probe", { vx, vy, omega, duration });
+      $("probe-result").textContent = data.error || data.command || data.reply || "已发送。";
+      if (data.ok) paintState(await api("/api/state"));
+    } finally {
+      window.R1SkillRun.release();
+    }
+  };
+}
+
 async function sendTeleop() {
   if (state.armed !== "teleop") return;
   if (state.teleopBusy) {
@@ -474,16 +526,20 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function confirmChoice({ title, body, yes, no }) {
+function confirmChoice({ title, body, yes, no, warn }) {
   return new Promise((resolve) => {
+    const line = $("confirm-warn");
+    const previous = line.textContent;
     $("confirm-title").textContent = title;
     $("confirm-body").textContent = body;
+    if (warn != null) line.textContent = warn;
     $("confirm-yes").textContent = yes || "确定";
     $("confirm-no").textContent = no || "取消";
     $("confirm-no").classList.toggle("hidden", !no);
     $("confirm-mask").classList.remove("hidden");
     const finish = (value) => {
       $("confirm-mask").classList.add("hidden");
+      line.textContent = previous;
       $("confirm-yes").onclick = null;
       $("confirm-no").onclick = null;
       resolve(value);

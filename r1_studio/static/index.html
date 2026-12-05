@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>R1 教师课堂控制台</title>
-  <link rel="stylesheet" href="/static/app.css?v=12" />
+  <link rel="stylesheet" href="/static/app.css?v=19" />
 </head>
 <body>
   <header class="top">
@@ -78,6 +78,24 @@
             <div id="presets" class="preset-grid"></div>
           </div>
         </div>
+        <div class="loco-probe">
+          <h3>高层速度试发</h3>
+          <p class="hint">一次只发一条 LocoClient.SetVelocity(vx, vy, ω, 秒)。填好再发送，走完这段时间就停。速度限在 ±0.5 m/s、±1 rad/s，时间 0.2～4 秒。用来对前后左右一步。急停拿在手里。</p>
+          <p class="probe-presets">
+            <button type="button" data-probe="forward">前进 0.5 m/s × 1 秒</button>
+            <button type="button" data-probe="back">后退 −0.5 m/s × 1 秒</button>
+            <button type="button" data-probe="left">左移 0.5 m/s × 1 秒</button>
+            <button type="button" data-probe="right">右移 −0.5 m/s × 1 秒</button>
+          </p>
+          <p class="probe-fields">
+            <label>vx <input id="probe-vx" type="number" step="0.05" min="-0.5" max="0.5" value="0.5" /></label>
+            <label>vy <input id="probe-vy" type="number" step="0.05" min="-0.5" max="0.5" value="0" /></label>
+            <label>ω <input id="probe-omega" type="number" step="0.05" min="-1" max="1" value="0" /></label>
+            <label>秒 <input id="probe-duration" type="number" step="0.1" min="0.2" max="4" value="1" /></label>
+            <button type="button" id="probe-send">发送这一次</button>
+          </p>
+          <p id="probe-result" class="hint">还没发送。</p>
+        </div>
       </section>
       <section id="panel-gesture" class="panel hidden">
         <h2>手势操作</h2>
@@ -132,6 +150,7 @@
       <section id="panel-greet" class="panel hidden">
         <h2>近距迎宾（双目测距 + 原地手部）</h2>
         <p class="hint">人走进大约 0.5–1.8 米会挥手问好。只做原地手臂动作，<strong>不会走路</strong>。半米内会请你稍微退后；0.3 米贴脸时停手。下面课堂助手的打字/听一轮会接上刚才的迎宾上下文。</p>
+        <p class="hint">距离按偏近来用，不保证正好是 1 米。个子高的人在画面里更大，会更早被当成靠近；班里个子没那么高的同学也会被提前拦住。优先让机器人离人远一点，避免贴到人。</p>
         <p>
           <button type="button" id="start-greet">开始近距迎宾</button>
           <button type="button" id="stop-greet" class="ghost">结束近距迎宾</button>
@@ -152,7 +171,7 @@
             <li>双手打开（侧平举）：张开双臂</li>
             <li>握拳 / 双臂下垂：回到准备姿态</li>
           </ol>
-          <p class="hint">机载图传目前是单路 JPEG。点开始后右上角彩图是 SGBM 深度预览（平移自检），安全距离仍用肩宽。浏览器也可打开 <code>/api/depth</code> 看自检 JSON。</p>
+          <p class="hint">画面上的米数是提前量。半米提醒、贴脸停手都会比真实距离更早。机载图传是单路 JPEG，点开始后右上角彩图是 SGBM 深度预览。</p>
         </aside>
       </section>
       <section id="panel-imitate" class="panel hidden">
@@ -254,11 +273,12 @@
 
     <section id="panel-blocks" class="panel hidden wide">
       <div class="blocks-switch" role="tablist">
-        <button type="button" data-blocks-view="flow" class="active">用积木拼 Skill</button>
+        <button type="button" data-blocks-view="flow" class="active">用积木拼单个 Skill</button>
         <button type="button" data-blocks-view="project">Skill 项目</button>
       </div>
       <div id="blocks-flow">
-        <p class="hint">一个技能的积木流程。导入技能包 zip 后按原来的循环、判断和动作积木打开。拖进技能后，直接在积木里改参数。</p>
+        <p class="hint">一个技能的积木流程。打包和导入都按在线平台的技能包存进 skill_library，文件名是 sp_ 编号。标题可以相同，各自保留。</p>
+        <p class="hint">「有人在 1 米内」和「看到人且在设定距离内」按偏近判断，不保证正好是这个米数。宁可早点停，也不要让机器人靠到人。</p>
         <div class="blocks-workspace">
           <details class="palette-fold" open>
             <summary>积木列表</summary>
@@ -270,6 +290,8 @@
               <button type="button" id="flow-run">运行这个 Skill</button>
               <button type="button" id="flow-export" class="ghost">打包成技能</button>
               <label class="ghost file">导入技能包<input id="flow-import" type="file" accept=".zip,.json,application/zip,application/json" /></label>
+              <select id="flow-library"></select>
+              <button type="button" id="flow-library-open" class="ghost">打开本机技能</button>
             </div>
             <div id="flow-back" class="flow-back hidden">
               <button type="button" id="flow-back-btn">返回项目</button>
@@ -292,13 +314,18 @@
       <div id="blocks-project" class="hidden">
         <p class="hint">点一下卡片是选中，双击或点「编辑」进入里面的积木。右侧绿点拖到另一张卡片上，就是先后顺序。</p>
         <div class="toolbar">
+          <span class="hint">项目</span>
           <input id="proj-name" value="科技展接待" maxlength="40" />
           <button type="button" id="proj-new" class="ghost">新建</button>
-          <button type="button" id="proj-add" class="ghost">加一个 Skill</button>
           <button type="button" id="proj-save" class="ghost">保存</button>
-          <select id="proj-open"></select>
+          <select id="proj-open" aria-label="打开项目"></select>
           <button type="button" id="proj-export" class="ghost">导出</button>
           <label class="ghost file">导入项目包<input id="proj-import" type="file" accept=".zip,.json,application/zip,application/json" /></label>
+        </div>
+        <div class="toolbar">
+          <span class="hint">Skill</span>
+          <select id="proj-library" aria-label="新建或本机技能"></select>
+          <button type="button" id="proj-add" class="ghost">加入</button>
         </div>
         <div class="proj-layout">
           <div id="proj-skill-list" class="proj-list"></div>
@@ -468,7 +495,7 @@
     <div class="confirm-card">
       <h3 id="confirm-title">请确认</h3>
       <p id="confirm-body"></p>
-      <p class="confirm-warn">安全提醒：已经发给机器人的指令无法从网页撤回。软急停只停后续下发；正在走的步态请立刻按遥控器急停。</p>
+      <p id="confirm-warn" class="confirm-warn">安全提醒：已经发给机器人的指令无法从网页撤回。软急停只停后续下发；正在走的步态请立刻按遥控器急停。</p>
       <div class="confirm-actions">
         <button type="button" id="confirm-yes">确定</button>
         <button type="button" id="confirm-no" class="ghost">取消</button>
@@ -479,13 +506,13 @@
   <footer>
     教师电脑本地控制 · 物理急停优先 · 不要把 R1 接到教学平台公网
   </footer>
-  <script src="/static/flow.js?v=11"></script>
-  <script src="/static/app.js?v=4"></script>
-  <script src="/static/lab.js?v=18"></script>
-  <script src="/static/preview.js?v=2"></script>
+  <script src="/static/flow.js?v=20"></script>
+  <script src="/static/app.js?v=9"></script>
+  <script src="/static/lab.js?v=28"></script>
+  <script src="/static/preview.js?v=3"></script>
   <script>
     if (!window.__labBooted) {
-        fetch("/static/lab.js?v=18").then((res) => res.text()).then((src) => {
+        fetch("/static/lab.js?v=28").then((res) => res.text()).then((src) => {
         if (!window.__labBooted) (0, eval)(src);
       });
     }

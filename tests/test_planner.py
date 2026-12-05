@@ -217,6 +217,21 @@ def test_deepseek_keeps_role_after_unclear_asr(monkeypatch):
     assert planner._turns[-1]["content"] == '{"reply": "欢迎", "actions": ["wave_right"]}' or "wave_right" in planner._turns[-1]["content"]
 
 
+def test_wake_accepts_homophone_and_greeting():
+    from r1_agent.asr import wake_matches
+
+    assert wake_matches("你好小白", "你好，小白。")
+    assert wake_matches("你好小白", "你好小百")
+    assert wake_matches("你好小白", "您好小柏")
+    assert wake_matches("你好小白", "好小白")
+    assert wake_matches("你好小白", "小白")
+    assert wake_matches("你好r1", "你好阿一")
+    assert wake_matches("你好r1", "好阿伊")
+    assert not wake_matches("你好小白", "你好小明")
+    assert not wake_matches("你好小白", "你好")
+    assert not wake_matches("你好小白", "今天天气不错")
+
+
 def test_asr_prefers_final_over_later_partial():
     output = "\n".join([
         '{"text":"挥右手。","confidence":0.7,"is_final":true}',

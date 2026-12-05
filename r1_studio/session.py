@@ -89,6 +89,7 @@ class StudioSession:
             self.base_catalog = merge_scene(self.base_catalog, load_scene_pack(scene))
         self.custom_groups = load_groups_file(groups_path)
         self.motion_path = groups_path.parent / "motion_library.json"
+        self.skill_dir = groups_path.parent / "skill_library"
         try:
             self.motion_groups = load_library(self.motion_path)
         except (OSError, json.JSONDecodeError, MotionError):
@@ -325,8 +326,8 @@ class StudioSession:
         if mode == "greet":
             self._greet.reset()
             self._start_live()
-            self.greet_label = "近距迎宾已开启。0.5–1.8 米挥手；半米内提醒退后；0.3 米内停手。"
-            self.last_reply = self.greet_label + " 语音和打字会接上刚才的迎宾上下文，且不会走路。"
+            self.greet_label = "近距迎宾已开启。距离按偏近来用，半米内请退后，贴脸停手。不会走路。"
+            self.last_reply = self.greet_label + " 语音和打字会接上刚才的迎宾上下文。"
             return
         if mode == "classroom":
             try:
@@ -492,6 +493,34 @@ class StudioSession:
             self.last_error = str(error)
             return {"ok": False, "error": str(error)}
 
+    def probe_loco(self, vx: float, vy: float, omega: float, duration: float) -> dict:
+        """单次高层 SetVelocity，时长由调用方给定，用来对前后左右一步。"""
+        if self.r1_needs_reboot:
+            return {"ok": False, "error": WRESTLE_LEAVE_HINT, "vx": 0.0, "vy": 0.0, "omega": 0.0, "duration": 0.0}
+        vx, vy, omega = clamp_twist(vx, vy, omega)
+        moving = abs(vx) + abs(vy) + abs(omega) >= 1e-3
+        if moving and self.classroom.needs_clear:
+            return {"ok": False, "error": "软急停还没解除。请教师先按「恢复」。", "vx": vx, "vy": vy, "omega": omega, "duration": 0.0}
+        if self.busy:
+            return {"ok": False, "error": "上一条动作还在执行", "vx": vx, "vy": vy, "omega": omega, "duration": 0.0}
+        duration = 0.0 if not moving else max(0.2, min(4.0, float(duration)))
+        with self._twist_lock:
+            self._want_move = False
+        try:
+            self.backend.drive(vx, vy, omega, duration if moving else 1.0)
+            command = f"SetVelocity({vx:.2f}, {vy:.2f}, {omega:.2f}, {duration:.2f})"
+            self.last_error = ""
+            self.last_reply = "已停步。" if not moving else f"已发 {command}，这段时间走完即停。"
+            print(f"LOCO PROBE {command}", flush=True)
+            return {"ok": True, "vx": vx, "vy": vy, "omega": omega, "duration": duration, "command": command}
+        except Exception as error:
+            try:
+                self.backend.stop()
+            except Exception:
+                pass
+            self.last_error = str(error)
+            return {"ok": False, "error": str(error), "vx": vx, "vy": vy, "omega": omega, "duration": 0.0}
+
     def _deadman_loop(self) -> None:
         while not self._deadman_stop.wait(0.2):
             with self._twist_lock:
@@ -617,8 +646,8 @@ class StudioSession:
         elif activity == "greet":
             self._greet.reset()
             self._start_live()
-            self.greet_label = "近距迎宾已开启。0.5–1.8 米挥手；半米内提醒退后；0.3 米内停手。"
-            self.last_reply = "近距迎宾已交给当前学生。距离看教师电脑上的机载画面，这个功能不会走路。"
+            self.greet_label = "近距迎宾已开启。距离按偏近来用，半米内请退后，贴脸停手。不会走路。"
+            self.last_reply = "近距迎宾已交给当前学生。距离看教师电脑上的机载画面，按偏近处理，这个功能不会走路。"
         elif activity == "vision":
             self.last_reply = "校园识别已打开。提问会使用教师电脑当前画面。"
         elif activity == "blocks":
@@ -1137,7 +1166,14 @@ class StudioSession:
 
     def _greet_frame(self, frame) -> None:
         from r1_studio.camera import _encode, shrink_frame
-        from r1_studio.depth import DistanceEstimate, LAPTOP_HFOV_DEG, R1_HFOV_DEG, estimate_distance, overlay_proximity
+        from r1_studio.depth import (
+            DistanceEstimate,
+            LAPTOP_HFOV_DEG,
+            R1_VIDEO_HFOV_DEG,
+            estimate_distance,
+            guard_distance,
+            overlay_proximity,
+        )
         from r1_studio.proximity import pick_pose
 
         view = self._detection_view(frame)
@@ -1148,6 +1184,7 @@ class StudioSession:
         if view is not None:
             if self.camera_source == "r1":
                 landmarks = self._detect_pose(view)
+                boxes = self._detect_persons(view)
                 if landmarks:
                     from r1_studio.body import classify_body
 
@@ -1159,10 +1196,10 @@ class StudioSession:
             frame if frame is not None else view,
             boxes,
             landmarks=landmarks,
-            fov_deg=R1_HFOV_DEG if self.camera_source == "r1" else LAPTOP_HFOV_DEG,
+            fov_deg=R1_VIDEO_HFOV_DEG if self.camera_source == "r1" else LAPTOP_HFOV_DEG,
         )
         pose = pick_pose(hands=hands, body_pose=body_pose)
-        event = self._greet.step(estimate.meters, pose, time.time())
+        event = self._greet.step(guard_distance(estimate.meters), pose, time.time())
         note = event.note or "近距迎宾"
         self.greet_label = note
         self.greet_detail = {
@@ -1472,29 +1509,7 @@ class StudioSession:
         self._motion_stop.clear()
         self.last_reply = reply
         try:
-            for step in planned:
-                if self._motion_stop.is_set() or self.mode != "skills":
-                    break
-                kind = step["kind"]
-                if kind == "wait":
-                    time.sleep(float(step["seconds"]))
-                    continue
-                if kind == "say":
-                    self.backend.speak(str(step.get("text") or ""))
-                    continue
-                if kind == "arm":
-                    self._play_arm_frames(step["frames"])
-                    continue
-                action = step["action"]
-                print(f"SKILL {action.kind} {action.name}", flush=True)
-                if action.kind == "move":
-                    self.backend.move(action)
-                elif action.kind == "turn":
-                    self.backend.turn(action)
-                elif action.kind == "arm":
-                    self.backend.arm(action)
-                elif action.kind == "speech":
-                    self.backend.speak(str(action.args.get("text") or ""))
+            self._execute_steps(planned)
             try:
                 self.backend.stop()
             except Exception:
@@ -1520,7 +1535,124 @@ class StudioSession:
             f"回放动作组「{group['name']}」。",
         )
 
-    def run_skill(self, workflow: list) -> dict:
+    def _execute_steps(self, planned: list[dict]) -> None:
+        for step in planned:
+            if self._motion_stop.is_set() or self.mode != "skills":
+                break
+            kind = step["kind"]
+            if kind == "if":
+                taken = step["then"] if self._person_within(step) else step["else"]
+                self._execute_steps(taken)
+                continue
+            if kind == "wait":
+                time.sleep(float(step["seconds"]))
+                continue
+            if kind == "say":
+                self.backend.speak(str(step.get("text") or ""))
+                continue
+            if kind == "arm":
+                self._play_arm_frames(step["frames"])
+                continue
+            if kind == "listen":
+                self._await_wake(str(step.get("wake") or ""))
+                continue
+            if kind == "watch":
+                self._await_seen(str(step.get("label") or "person"), int(step.get("hold_ms") or 500))
+                continue
+            action = step["action"]
+            print(f"SKILL {action.kind} {action.name}", flush=True)
+            if action.kind == "move":
+                self.backend.move(action)
+            elif action.kind == "turn":
+                self.backend.turn(action)
+            elif action.kind == "arm":
+                self.backend.arm(action)
+            elif action.kind == "speech":
+                self.backend.speak(str(action.args.get("text") or ""))
+
+    def _person_within(self, step: dict) -> bool:
+        """有人在设定距离内才走「如果」。没看到人或量不出距离，走「否则」。"""
+        from r1_studio.depth import guard_distance
+
+        cond = str(step.get("cond") or "")
+        meters, seen, source = self._measure_person()
+        if cond == "camera_person":
+            near = seen
+            detail = "看到人" if seen else "没看到人"
+        else:
+            limit = 1.0 if cond == "camera_near" else float(step.get("meters") or 2)
+            meters = guard_distance(meters)
+            near = meters is not None and meters <= limit
+            if meters is None:
+                detail = "没量到人，按不在范围内"
+            else:
+                detail = f"测到 {meters:.2f} 米（{source}，按偏近），{'在' if near else '不在'} {limit:.0f} 米内"
+        print(f"SKILL if {cond} {detail}", flush=True)
+        self.last_reply = detail
+        return near
+
+    def _measure_person(self) -> tuple[float | None, bool, str]:
+        from r1_studio.depth import LAPTOP_HFOV_DEG, R1_VIDEO_HFOV_DEG, estimate_distance
+
+        frame = self.camera.scene_frame(natural=self.camera_source == "laptop")
+        if frame is None:
+            return None, False, "none"
+        view = self._detection_view(frame)
+        boxes: list = []
+        landmarks = None
+        if view is not None:
+            if self.camera_source == "r1":
+                landmarks = self._detect_pose(view)
+            boxes = self._detect_persons(view)
+        estimate, _preview = estimate_distance(
+            frame,
+            boxes,
+            landmarks=landmarks,
+            fov_deg=R1_VIDEO_HFOV_DEG if self.camera_source == "r1" else LAPTOP_HFOV_DEG,
+        )
+        return estimate.meters, bool(boxes) or landmarks is not None, estimate.source
+
+    def _await_wake(self, wake: str) -> None:
+        wake = "".join(wake.split())
+        if not wake:
+            raise RuntimeError("语音触发要写唤醒词。")
+        robot = self.listen_robot
+        if robot is None or not hasattr(robot, "wait_for_phrase"):
+            raise RuntimeError("仿真没有机器人麦克风，听不到唤醒词。")
+        print(f"SKILL wait voice {wake}", flush=True)
+        self.last_reply = f"正在听「{wake}」。听到以后才做后面的积木。"
+        heard = robot.wait_for_phrase(wake, timeout_s=25)
+        if not heard:
+            raise RuntimeError(f"25 秒内没有听到「{wake}」。后面的积木没有执行。")
+        print(f"SKILL heard {heard}", flush=True)
+
+    def _await_seen(self, label: str, hold_ms: int) -> None:
+        label = (label or "person").strip() or "person"
+        hold_s = max(0.0, min(float(hold_ms) / 1000.0, 5.0))
+        print(f"SKILL wait vision {label}", flush=True)
+        self.last_reply = f"正在看「{label}」。看到并保持一下才做后面的积木。"
+        deadline = time.time() + 25.0
+        seen_since = None
+        while time.time() < deadline:
+            frame = self.camera.scene_frame(natural=self.camera_source == "laptop")
+            if frame is None:
+                hit = False
+            elif label == "person":
+                hit = bool(self._detect_persons(frame))
+            else:
+                hit = any(item.label == label for item in self._detect(frame))
+            if hit:
+                if seen_since is None:
+                    seen_since = time.time()
+                if time.time() - seen_since >= hold_s:
+                    print(f"SKILL saw {label}", flush=True)
+                    return
+            else:
+                seen_since = None
+            time.sleep(0.15)
+        raise RuntimeError(f"25 秒内没有看到「{label}」。后面的积木没有执行。")
+
+    def run_skill(self, workflow: list, trigger: dict | None = None) -> dict:
         if not workflow:
             self.last_error = "没有技能步骤。请先导入技能包。"
             return {**self.state(), "ok": False}
@@ -1528,7 +1660,18 @@ class StudioSession:
             if self.mode != "skills":
                 self.set_mode("skills")
             planned = expand_workflow(workflow, groups_by_id(self.motion_groups), self.catalog)
-        except (SkillError, ProgramError) as error:
+            if isinstance(trigger, dict) and trigger.get("kind") == "voice":
+                planned.insert(0, {"kind": "listen", "wake": str(trigger.get("wake") or "")})
+            elif isinstance(trigger, dict) and trigger.get("kind") == "vision":
+                planned.insert(
+                    0,
+                    {
+                        "kind": "watch",
+                        "label": str(trigger.get("label") or "person"),
+                        "hold_ms": int(trigger.get("holdMs") or trigger.get("hold_ms") or 500),
+                    },
+                )
+        except (SkillError, ProgramError, TypeError, ValueError) as error:
             self.last_error = str(error)
             return {**self.state(), "ok": False}
         result = self._run_planned(planned, "正在按技能流程执行。")
@@ -1536,15 +1679,48 @@ class StudioSession:
         result["ok"] = result.get("error", "") == ""
         return result
 
+    def list_saved_skills(self) -> dict:
+        from r1_studio.skill_library import list_skills
+
+        return {"ok": True, "dir": str(self.skill_dir), "skills": list_skills(self.skill_dir)}
+
+    def save_flow_skill(self, payload: dict, *, overwrite: bool = False) -> dict:
+        from r1_studio.skill_library import PACK_ID, save_skill_zip
+
+        pack_id = str(payload.get("id") or "").strip()
+        if not PACK_ID.fullmatch(pack_id):
+            pack_id = ""
+        blob = self.export_skill({**payload, "id": pack_id})
+        title = str(payload.get("title") or "").strip() or "未命名技能"
+        import json
+        import zipfile
+        import io
+
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            stored_id = json.loads(archive.read("skill.json")).get("id") or pack_id
+        path = save_skill_zip(self.skill_dir, stored_id, blob)
+        self.last_reply = f"已存到本机技能库「{title}」（{stored_id}）。同名标题各自保留。"
+        return {"ok": True, "id": stored_id, "name": title, "file": path.name, "dir": str(self.skill_dir)}
+
+    def load_saved_skill(self, pack_id: str) -> dict:
+        from r1_studio.skill_library import read_skill_zip
+
+        loaded = self.import_skill_pack(read_skill_zip(self.skill_dir, pack_id))
+        loaded["reply"] = f"已从本机技能库打开「{loaded.get('title') or pack_id}」。"
+        return loaded
+
     def export_skill(self, payload: dict) -> bytes:
         title = str(payload.get("title") or "").strip()
         if not title:
             raise ProgramError("先给技能起个名字。")
         workflow = payload.get("workflow") or []
         try:
-            import time as time_mod
+            from r1_studio.skillpack import new_pack_id
+            from r1_studio.skill_library import PACK_ID
 
-            pack_id = f"sp_{int(time_mod.time())}"
+            pack_id = str(payload.get("id") or "").strip()
+            if not PACK_ID.fullmatch(pack_id):
+                pack_id = new_pack_id()
             return build_skill_zip(
                 pack_id=pack_id,
                 title=title,
@@ -1570,12 +1746,13 @@ class StudioSession:
         title = loaded["title"] or "未命名技能"
         note = "点「运行技能」才会发给 R1。"
         if loaded["trigger"]:
-            note = "这个包带触发器，真机不会等待视觉或语音，会直接从第一块积木开始。" + note
+            note = "这个包带触发器。运行时会先等语音或视觉，等到了才做后面的积木。" + note
         self.last_error = ""
         self.last_reply = f"已导入技能「{title}」。{note}"
         return {
             **self.state(),
             "ok": True,
+            "id": loaded["id"],
             "title": title,
             "description": loaded["description"],
             "workflow": loaded["workflow"],

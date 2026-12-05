@@ -54,10 +54,17 @@ def test_library_file_and_skill_zip(tmp_path):
         groups={item["id"]: item for item in loaded},
     )
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        names = set(archive.namelist())
         skill = json.loads(archive.read("skill.json"))
         action = json.loads(archive.read("actions/wave_custom.json"))
-        assert "SKILL.md" in archive.namelist()
+        assert "SKILL.md" in names
+        assert "WORKFLOW.md" in names
+        assert "references/SAFETY.md" in names
+        assert "manifest.json" not in names
+        assert "skill.py" not in names
     assert skill["schema_version"] == "eduplatform-skillpack/v4"
+    assert skill["package"]["layout"] == "compact"
+    assert skill["package"]["schema"] == "eduplatform-skill-bundle/v1"
     loaded = load_skill_zip(blob)
     assert loaded["workflow"][1]["id"] == "wave_custom"
     assert loaded["workflow"][1]["label"] == "自定义挥手"
@@ -81,6 +88,25 @@ def test_skill_turn_keeps_velocity_args():
     assert action.name == "turn_left"
     assert action.args["omega"] == 1.0
     assert action.args["duration"] == 1.571
+
+
+def test_near_if_measures_at_runtime():
+    catalog = load_catalog()
+    planned = expand_workflow(
+        [{
+            "kind": "if",
+            "cond": "camera_near",
+            "simBranch": "then",
+            "then": [{"kind": "say", "text": "近"}],
+            "else": [{"kind": "say", "text": "远"}],
+        }],
+        {},
+        catalog,
+    )
+    assert planned[0]["kind"] == "if"
+    assert planned[0]["meters"] == 1.0
+    assert planned[0]["then"][0]["text"] == "近"
+    assert planned[0]["else"][0]["text"] == "远"
 
 
 def test_if_runs_only_the_chosen_branch_and_side_step_maps():
@@ -109,8 +135,13 @@ def test_if_runs_only_the_chosen_branch_and_side_step_maps():
 
 def test_python_and_session_playback(tmp_path):
     catalog = load_catalog()
-    planned = compile_python("robot.wave(times=2)\nrobot.stop()\nrobot.nod()", catalog)
-    assert [step["action"].name for step in planned] == ["wave_right", "wave_right", "stop_move"]
+    planned = compile_python("robot.wave(times=2)\nrobot.say(\"你好\")\nrobot.stop()\nrobot.nod()", catalog)
+    assert [step["action"].name if step["kind"] == "catalog" else step["text"] for step in planned] == [
+        "wave_right",
+        "wave_right",
+        "你好",
+        "stop_move",
+    ]
     try:
         compile_python("robot.sit()", catalog)
         assert False
@@ -142,6 +173,79 @@ def test_python_and_session_playback(tmp_path):
     assert session.backend.events == []
 
 
+def test_walk_step_is_one_continuous_command():
+    catalog = load_catalog()
+    one = expand_workflow(
+        [{"kind": "action", "id": "walk_forward", "amount": 1, "source": "builtin"}],
+        {},
+        catalog,
+    )
+    assert len(one) == 1
+    assert one[0]["action"].args["duration"] == 1.0
+    assert one[0]["action"].args["vx"] == 0.5
+    two = expand_workflow(
+        [{"kind": "action", "id": "walk_forward", "amount": 2, "source": "builtin"}],
+        {},
+        catalog,
+    )
+    assert two[0]["action"].args["duration"] == 1.5
+    three = expand_workflow(
+        [{"kind": "action", "id": "walk_back", "amount": 3, "source": "builtin"}],
+        {},
+        catalog,
+    )
+    assert three[0]["action"].args["duration"] == 2.0
+    assert three[0]["action"].args["vx"] == -0.5
+    mixed = expand_workflow(
+        [
+            {"kind": "action", "id": "walk_back", "amount": 1, "source": "builtin"},
+            {"kind": "action", "id": "turn_left", "amount": 90, "source": "builtin"},
+        ],
+        {},
+        catalog,
+    )
+    assert [step["kind"] for step in mixed] == ["catalog", "wait", "catalog"]
+    assert mixed[0]["action"].kind == "move"
+    assert mixed[1]["seconds"] == 0.35
+    assert mixed[2]["action"].kind == "turn"
+
+
+def test_voice_trigger_gates_the_skill(tmp_path):
+    session = StudioSession(
+        backend=SimulatedBackend(),
+        camera=FrameSource(None),
+        hardware=False,
+        groups_path=tmp_path / "custom_groups.json",
+    )
+
+    class Heard:
+        def wait_for_phrase(self, phrase, timeout_s=25):
+            assert phrase == "你好小白"
+            return "你好小白"
+
+    session.listen_robot = Heard()
+    opened = session.run_skill(
+        [{"kind": "say", "text": "欢迎"}],
+        {"kind": "voice", "wake": "你好小白"},
+    )
+    assert opened["ok"] is True
+    assert any(item.startswith("SAY 欢迎") for item in session.backend.events)
+
+    class Missed:
+        def wait_for_phrase(self, phrase, timeout_s=25):
+            return ""
+
+    session.backend.events.clear()
+    session.listen_robot = Missed()
+    blocked = session.run_skill(
+        [{"kind": "say", "text": "不该说"}],
+        {"kind": "voice", "wake": "你好小白"},
+    )
+    assert blocked["ok"] is False
+    assert "没有听到" in blocked["error"]
+    assert session.backend.events == [] or session.backend.events == ["STOP"]
+
+
 def test_run_skill_starts_from_idle(tmp_path):
     session = StudioSession(
         backend=SimulatedBackend(),
@@ -163,3 +267,20 @@ def test_run_skill_starts_from_idle(tmp_path):
     empty = session.run_skill([])
     assert empty["ok"] is False
     assert "导入" in empty["error"]
+
+
+def test_same_skill_title_keeps_both_packs(tmp_path):
+    session = StudioSession(
+        backend=SimulatedBackend(),
+        camera=FrameSource(None),
+        hardware=False,
+        groups_path=tmp_path / "custom_groups.json",
+    )
+    first = session.save_flow_skill({"title": "迎宾", "workflow": [{"kind": "wait", "seconds": 0.2}]})
+    second = session.save_flow_skill({"title": "迎宾", "workflow": [{"kind": "wait", "seconds": 0.9}]})
+    assert first["ok"] is True and second["ok"] is True
+    assert first["id"] != second["id"]
+    assert (session.skill_dir / f"{first['id']}.zip").is_file()
+    assert session.load_saved_skill(first["id"])["workflow"][0]["seconds"] == 0.2
+    assert session.load_saved_skill(second["id"])["workflow"][0]["seconds"] == 0.9
+    assert [item["name"] for item in session.list_saved_skills()["skills"]] == ["迎宾", "迎宾"]

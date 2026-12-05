@@ -2,7 +2,7 @@
 
 真机只执行已经在走跑白名单里的动作，以及动作库里的上肢关键帧。
 坐下、蹲下不发给 R1。if 条件平台自己也不在仿真里求值，真机运行会拒绝带 if 的流程。
-导出使用 eduplatform-skillpack/v4。导入同时接受 v3 和 v4：流程积木相同，v4 多了说明、SKILL.md 和清单字段。
+导出使用 eduplatform-skillpack/v4，包内布局与在线平台一致：skill.json 自带 package，另有 SKILL.md、WORKFLOW.md 和 references。文件名是技能 id，标题可以重复。
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import math
+import secrets
 import zipfile
 from typing import Mapping
 
@@ -21,6 +22,16 @@ SKILLPACK_SCHEMA = "eduplatform-skillpack/v4"
 ACCEPTED_SCHEMAS = {"eduplatform-skillpack/v3", SKILLPACK_SCHEMA}
 MAX_STEPS = 40
 MAX_NEST = 3
+# 真机试发：前后 0.5 m/s，1 步 1 秒，2 步 1.5 秒，3 步 2 秒。
+# 连续走时每多一步只加 0.5 秒；2 秒整段会走出四步多。左右移仍是每步 1 秒。
+# 多步合成一条速度，中间不再 StopMove。
+SAGITTAL_STEP_S = 1.0
+SAGITTAL_EXTRA_STEP_S = 0.5
+LATERAL_STEP_S = 1.0
+# 走完再停一下，避免下一条转向把还没落地的前后速度盖掉。
+WALK_TURN_GAP_S = 0.35
+# 这几项运行时用摄像头判断，不看试跑拨杆。
+LIVE_IF = {"camera_near", "camera_person", "camera_person_near"}
 
 # 平台积木 id → 真机白名单。None 表示真机拒绝。
 BUILTIN_ACTIONS: dict[str, str | None] = {
@@ -190,6 +201,45 @@ def validate_workflow(steps: list, groups: Mapping[str, dict], *, depth: int = 0
         _check_amount(action_id, source, float(step.get("amount") or 1))
 
 
+def _walk_action(action_id: str, steps: int, catalog: Catalog) -> Action:
+    mapped = BUILTIN_ACTIONS[action_id]
+    atom = catalog.actions[mapped]
+    args = atom.args or {}
+    if action_id in ("side_left", "side_right"):
+        duration = round(LATERAL_STEP_S * steps, 3)
+    else:
+        duration = round(SAGITTAL_STEP_S + SAGITTAL_EXTRA_STEP_S * (steps - 1), 3)
+    return Action(
+        name=mapped,
+        title=f"{BUILTIN_LABELS[action_id]}{steps}步",
+        kind="move",
+        args={
+            "vx": float(args.get("vx") or 0.0),
+            "vy": float(args.get("vy") or 0.0),
+            "omega": float(args.get("omega") or 0.0),
+            "duration": duration,
+        },
+    )
+
+
+def _separate_walk_and_turn(planned: list[dict]) -> list[dict]:
+    separated: list[dict] = []
+    for index, step in enumerate(planned):
+        if step.get("kind") == "if":
+            step = {
+                **step,
+                "then": _separate_walk_and_turn(step.get("then") or []),
+                "else": _separate_walk_and_turn(step.get("else") or []),
+            }
+        separated.append(step)
+        nxt = planned[index + 1] if index + 1 < len(planned) else None
+        action = step.get("action") if step.get("kind") == "catalog" else None
+        following = nxt.get("action") if nxt and nxt.get("kind") == "catalog" else None
+        if getattr(action, "kind", "") == "move" and getattr(following, "kind", "") == "turn":
+            separated.append({"kind": "wait", "seconds": WALK_TURN_GAP_S})
+    return separated
+
+
 def _turn_action(action_id: str, degrees: float) -> Action:
     sign = 1.0 if action_id == "turn_left" else -1.0
     duration = abs(degrees) * math.pi / 180.0
@@ -207,7 +257,7 @@ def _hold_ready(seconds: float) -> list[dict]:
 
 
 def expand_workflow(steps: list, groups: Mapping[str, dict], catalog: Catalog) -> list[dict]:
-    """展开成可执行步骤。if 只走学生拨定的 simBranch，不在真机上猜条件。"""
+    """展开成可执行步骤。距离类 if 留到运行时用摄像头判断，其余 if 走试跑拨杆。"""
     validate_workflow(steps, groups)
     planned: list[dict] = []
 
@@ -215,6 +265,18 @@ def expand_workflow(steps: list, groups: Mapping[str, dict], catalog: Catalog) -
         for step in items:
             kind = step.get("kind")
             if kind == "if":
+                cond = str(step.get("cond") or step.get("condition") or "")
+                if cond in LIVE_IF:
+                    planned.append(
+                        {
+                            "kind": "if",
+                            "cond": cond,
+                            "meters": float(step.get("meters") or (1.0 if cond == "camera_near" else 2.0)),
+                            "then": _expand_branch(step.get("then") or [], groups, catalog),
+                            "else": _expand_branch(step.get("else") or [], groups, catalog),
+                        }
+                    )
+                    continue
                 branch = step.get("simBranch") or step.get("sim_branch")
                 if branch == "then":
                     walk(step.get("then") or [])
@@ -253,9 +315,7 @@ def expand_workflow(steps: list, groups: Mapping[str, dict], catalog: Catalog) -
                 planned.extend(_hold_ready(amount))
                 continue
             if action_id in ("walk_forward", "walk_back", "side_left", "side_right"):
-                atom = catalog.actions[mapped]
-                for _ in range(int(amount)):
-                    planned.append({"kind": "catalog", "action": atom})
+                planned.append({"kind": "catalog", "action": _walk_action(action_id, int(amount), catalog)})
                 continue
             atom = catalog.actions[mapped]
             repeats = int(amount) if _unit(action_id, "builtin") == "次" else 1
@@ -263,7 +323,174 @@ def expand_workflow(steps: list, groups: Mapping[str, dict], catalog: Catalog) -
                 planned.append({"kind": "catalog", "action": atom})
 
     walk(steps)
-    return planned
+    return _separate_walk_and_turn(planned)
+
+
+def _expand_branch(steps: list, groups: Mapping[str, dict], catalog: Catalog) -> list[dict]:
+    return expand_workflow(steps, groups, catalog)
+
+
+def new_pack_id() -> str:
+    alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+    left = "".join(secrets.choice(alphabet) for _ in range(8))
+    right = "".join(secrets.choice(alphabet) for _ in range(4))
+    return f"sp_{left}_{right}"
+
+
+def _export_amount(value) -> int | float:
+    number = float(value)
+    if number.is_integer():
+        return int(number)
+    return number
+
+
+def _export_steps(steps: list) -> list:
+    exported = []
+    for step in steps:
+        kind = step.get("kind")
+        if kind == "for":
+            exported.append(
+                {
+                    "kind": "for",
+                    "times": int(step.get("times") or 1),
+                    "var": step.get("var") or "i",
+                    "children": _export_steps(step.get("children") or []),
+                }
+            )
+        elif kind == "if":
+            item = {
+                "kind": "if",
+                "cond": str(step.get("cond") or ""),
+                "cond_label": str(step.get("cond_label") or step.get("condLabel") or ""),
+                "sim_branch": str(step.get("sim_branch") or step.get("simBranch") or "then"),
+                "then": _export_steps(step.get("then") or []),
+                "else": _export_steps(step.get("else") or []),
+            }
+            if step.get("meters") is not None:
+                item["meters"] = float(step["meters"])
+            exported.append(item)
+        elif kind == "action":
+            source = "custom" if step.get("source") == "custom" else "builtin"
+            exported.append(
+                {
+                    "kind": "action",
+                    "id": str(step.get("id") or ""),
+                    "source": source,
+                    "amount": _export_amount(step.get("amount") or 1),
+                    "unit": _unit(str(step.get("id") or ""), source),
+                }
+            )
+        elif kind == "say":
+            exported.append({"kind": "say", "text": str(step.get("text") or "").strip()})
+        elif kind == "wait":
+            exported.append({"kind": "wait", "seconds": float(step.get("seconds") or 0)})
+        else:
+            exported.append(dict(step))
+    return exported
+
+
+def _editor_steps(steps: list, groups: Mapping[str, dict]) -> list:
+    edited = []
+    for step in _label_steps(steps, groups):
+        kind = step.get("kind")
+        if kind == "for":
+            edited.append({**step, "children": _editor_steps(step.get("children") or [], groups)})
+        elif kind == "if":
+            edited.append(
+                {
+                    **step,
+                    "condLabel": step.get("condLabel") or step.get("cond_label") or "",
+                    "simBranch": step.get("simBranch") or step.get("sim_branch") or "then",
+                    "then": _editor_steps(step.get("then") or [], groups),
+                    "else": _editor_steps(step.get("else") or [], groups),
+                }
+            )
+        else:
+            edited.append(step)
+    return edited
+
+
+def _capability_row(action_id: str) -> dict:
+    if action_id in ("walk_forward", "walk_back", "side_left", "side_right"):
+        low, high, step = 1, 10, 1
+    elif action_id in ("turn_left", "turn_right"):
+        low, high, step = 15, 360, 15
+    elif action_id in ("stand", "sit", "crouch"):
+        low, high, step = 0.5, 10, 0.5
+    elif action_id == "toss":
+        low, high, step = 1, 3, 1
+    elif action_id in ("nod", "shake_head", "wave"):
+        low, high, step = 1, 5, 1
+    elif action_id in ("stretch", "raise_hand", "salute"):
+        low, high, step = 1, 1, 1
+    else:
+        low, high, step = 1, 20, 1
+    row = {
+        "id": action_id,
+        "source": "builtin",
+        "description": BUILTIN_LABELS.get(action_id, action_id),
+        "min": low,
+        "max": high,
+        "step": step,
+        "unit": _unit(action_id, "builtin"),
+    }
+    if action_id in ("nod", "shake_head"):
+        row["presentation_only"] = True
+        row["description"] = BUILTIN_LABELS[action_id] + "（仅仿真显示，不是真机颈部控制）"
+    return row
+
+
+def _sha256(payload: bytes) -> str:
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def _workflow_lines(steps: list, indent: int = 0) -> list[str]:
+    lines = []
+    pad = "  " * indent
+    for index, step in enumerate(steps, start=1):
+        kind = step.get("kind")
+        if kind == "if":
+            lines.append(f"{pad}{index}. 判断：{step.get('cond_label') or step.get('cond') or '条件'}。")
+            lines.append(f"{pad}  - 成立时：")
+            then_lines = _workflow_lines(step.get("then") or [], indent + 2)
+            lines.extend(then_lines or [f"{pad}    无动作，继续下一步。"])
+            lines.append(f"{pad}  - 不成立时：")
+            else_lines = _workflow_lines(step.get("else") or [], indent + 2)
+            lines.extend(else_lines or [f"{pad}    无动作，继续下一步。"])
+        elif kind == "for":
+            lines.append(f"{pad}{index}. 循环 {step.get('times')} 次：")
+            lines.extend(_workflow_lines(step.get("children") or [], indent + 1))
+        elif kind == "action":
+            lines.append(f"{pad}{index}. {BUILTIN_LABELS.get(step.get('id'), step.get('id'))}：{step.get('amount')} {step.get('unit')}。")
+        elif kind == "say":
+            lines.append(f"{pad}{index}. 说话：\"{step.get('text') or ''}\"。" )
+        elif kind == "wait":
+            lines.append(f"{pad}{index}. 等待 {step.get('seconds')} 秒。")
+    return lines
+
+
+def _estimate_seconds(steps: list) -> float:
+    total = 0.0
+    for step in steps:
+        kind = step.get("kind")
+        if kind == "wait":
+            total += float(step.get("seconds") or 0)
+        elif kind == "say":
+            total += 1.5
+        elif kind == "action":
+            amount = float(step.get("amount") or 1)
+            action_id = str(step.get("id") or "")
+            if action_id in ("walk_forward", "walk_back"):
+                total += SAGITTAL_STEP_S + SAGITTAL_EXTRA_STEP_S * max(0, amount - 1)
+            elif action_id in ("turn_left", "turn_right"):
+                total += amount * math.pi / 180.0
+            else:
+                total += max(1.0, amount) * 0.8
+        elif kind == "for":
+            total += int(step.get("times") or 1) * _estimate_seconds(step.get("children") or [])
+        elif kind == "if":
+            total += max(_estimate_seconds(step.get("then") or []), _estimate_seconds(step.get("else") or []))
+    return round(total, 3)
 
 
 def _stamp(steps: list) -> list:
@@ -369,18 +596,97 @@ def _label_steps(steps: list, groups: Mapping[str, dict]) -> list:
     return labeled
 
 
-def _skill_markdown(title: str, instructions: str) -> str:
-    body = instructions.strip() or "（无额外说明）"
+def _skill_markdown(pack_id: str, title: str, description: str, seconds: float, custom_count: int) -> str:
+    summary = description.strip() or "（无额外说明）"
     return (
-        f"# {title}\n\n{body}\n\n"
-        "## Runtime\n"
-        "Simulation only. Hardware adapter and teacher authorization required.\n\n"
-        "observe_person(seconds=3, min_score=0.5, hold_ms=500): use camera frames captured at this workflow step. "
-        "Return true only after a stable detection, false only after valid observations with no match; "
-        "raise on camera/model errors.\n\n"
-        "observe_pose(pose, seconds=3, min_score=0.5, hold_ms=500): same error semantics. "
-        "pose is left_hand_raised, right_hand_raised or both_hands_raised. "
-        "Left/right refer to the observed person's anatomical side, not the mirrored screen.\n"
+        f"---\nname: \"{pack_id}\"\ndescription: \"{summary}\"\n---\n\n"
+        f"# {title}\n\n{summary}\n\n"
+        "## 技能概况\n"
+        "- 机器人：宇树 R1 人形。\n"
+        f"- 技能 ID：{pack_id}；流程格式：{SKILLPACK_SCHEMA}。\n"
+        f"- 预计时长：{seconds} 秒；有触发、等待或分支时，实际时长可能不同。\n"
+        f"- 随附录制动作：{custom_count} 份。\n\n"
+        "## 包内文件\n"
+        "| 文件 | 内容 | 谁来维护 |\n"
+        "| --- | --- | --- |\n"
+        "| SKILL.md | 技能入口、使用方法和文件导航 | 平台自动整理 |\n"
+        "| WORKFLOW.md | 技能目标、条件、处理步骤与结束规则 | 学生编写 |\n"
+        "| references/CAPABILITIES.md | 动作范围和参数解释 | 平台自动整理 |\n"
+        "| references/RUNTIME.md | 本次流程、启动条件和执行端对接 | 平台自动整理 |\n"
+        "| references/SAFETY.md | 摄像头许可、停止和真机安全边界 | 平台自动整理 |\n"
+        "| skill.json | 已确认的积木流程、触发条件和包信息 | 平台导出 |\n\n"
+        "## 如何使用\n"
+        "先阅读学生编写的 [WORKFLOW.md](WORKFLOW.md)，再核对[动作与参数](references/CAPABILITIES.md)、"
+        "[运行与对接](references/RUNTIME.md)和[安全说明](references/SAFETY.md)。"
+        "网页按 skill.json 的 workflow 执行；Markdown 不作为代码运行，也不会自动改写积木。\n"
+        "skill.json 的 package 包含机型、工具目录、资源清单与文档/动作校验信息。\n"
+        "actions/ 仅在引用录制动作时出现。不包含模型、API Key 或真机驱动。\n"
+    )
+
+
+def _workflow_markdown(title: str, description: str, steps: list) -> str:
+    body = "\n".join(_workflow_lines(steps)) or "（没有步骤）"
+    goal = description.strip() or f"按积木执行「{title}」。"
+    return f"## 任务目标\n{goal}\n\n## 执行流程\n{body}\n"
+
+
+def _capabilities_markdown() -> str:
+    rows = "\n".join(
+        f"| {item['id']} | {item['description']} | {item['min']}–{item['max']} | {item['unit']} |"
+        for item in (_capability_row(action_id) for action_id in BUILTIN_LABELS)
+    )
+    return (
+        "# 动作与参数说明\n\n## 支持的动作\n"
+        "| ID | 说明 | 范围 | 单位 |\n| --- | --- | --- | --- |\n"
+        f"{rows}\n\n"
+        "R1 点头、摇头均为显示层头部动画，身体保持当前姿态；原模型没有可动颈部关节，不能当作真机颈部控制指令。\n\n"
+        "## 参数与交互说明\n"
+        "- 前进、后退的数字表示步数；转向表示角度；站立、坐下、蹲下表示保持秒数；其余动作表示次数。\n"
+        "- 等待积木按秒暂停；说话积木由电脑浏览器朗读，不代表真机已经发声。\n"
+        "- 循环只重复其中的步骤；判断根据对应条件选择一条分支。摄像头条件必须在运行时实际识别。\n"
+        "- 摄像头条件中的左手、右手指人的自身左右，不是镜像画面的左右。设备不可用或识别失败应报错停止，不能当作条件不成立。\n"
+    )
+
+
+def _runtime_markdown(steps: list, trigger: Mapping | None) -> str:
+    if trigger and trigger.get("kind") == "voice":
+        start = f"先等麦克风听到「{trigger.get('wake') or ''}」，再开始。"
+    elif trigger and trigger.get("kind") == "vision":
+        start = "先等摄像头看到目标，再开始。"
+    else:
+        start = "没有额外启动条件，学生点击试跑后开始。"
+    body = "\n".join(_workflow_lines(steps)) or "（没有步骤）"
+    return (
+        "# 运行与对接说明\n\n"
+        "## 本次启动条件\n"
+        f"{start}\n\n"
+        "## 本次积木流程\n"
+        "以下为 skill.json 的易读快照，便于核对；学生原始说明仍完整保存在 WORKFLOW.md。\n"
+        f"{body}\n\n"
+        "完整动作列表和参数范围见 [CAPABILITIES.md](CAPABILITIES.md)，开始前阅读 [SAFETY.md](SAFETY.md)。\n\n"
+        "## 执行端对接\n"
+        "读取 skill.json 顶层的 schema_version、model、workflow 和可选 trigger；package 中保存工具目录、资源清单和校验信息。\n"
+        "workflow 的 kind 分别为 action（动作）、wait（等待）、say（说话）、for（循环）和 if（判断）。"
+        "执行器必须识别这些类型和嵌套步骤，遇到未知类型或缺少动作资源时停止并提示，不应静默跳过。\n"
+        "action 的 source=builtin 表示平台内置动作，source=custom 表示读取 actions/<id>.json。先核对机型与 amount/unit，再交给对应执行器。\n"
+        "校验时读取 package.checksums，按对应文件原始字节计算 SHA-256；该清单覆盖说明和录制动作，不包含 skill.json 自身，也不等于签名或真机授权。\n\n"
+        "## 运行说明\n"
+        "1. 阅读 SKILL.md 和 WORKFLOW.md，了解用途、条件与步骤。\n"
+        "2. 加载 skill.json 的 workflow、trigger 和引用的 actions/*.json。\n"
+        "3. 学生点击试跑后，按编排好的顺序执行；摄像头条件在对应步骤实测。\n"
+        "Markdown 说明供人和 AI 理解技能，不直接执行其中的代码。\n"
+    )
+
+
+def _safety_markdown() -> str:
+    return (
+        "# 平台安全边界\n\n"
+        "- 仅浏览器仿真，hardware_authorized 恒为 false。真机需硬件侧转换、验收和授权。\n"
+        "- 不执行 Markdown 中的 Python、Shell、JavaScript、外链或任意文件操作。只能使用已注册工具及其合法参数。\n"
+        "- 学生确认流程后点击试跑；摄像头和麦克风需获得许可，不能由说明文档绕过。\n"
+        "- 执行已经校验的固定流程。用户停止、切页或摄像头判断出错时结束，不自动重试动作。\n"
+        "- 仿真播放完成不等于现实任务已完成，不编造传感器反馈。\n"
+        "- 包内不包含 API Key、环境配置、账号或模型文件。\n"
     )
 
 
@@ -397,101 +703,91 @@ def build_skill_zip(
     validate_workflow(workflow, groups)
     if not str(pack_id).replace("_", "").isalnum():
         raise SkillError("技能包 id 只能含字母、数字和下划线。")
-    stamped = _stamp(workflow)
+    exported = _export_steps(workflow)
     skill_title = title.strip() or "未命名技能"
-    skill_description = description.strip()
-    skill_instructions = instructions.strip()
+    skill_description = description.strip() or instructions.strip()
+    seconds = _estimate_seconds(exported)
+    used = []
+    for action_id in _ids(exported, "custom"):
+        if action_id not in used:
+            used.append(action_id)
+    builtin = []
+    for action_id in _ids(exported, "builtin"):
+        if action_id not in builtin:
+            builtin.append(action_id)
+    documents = {
+        "SKILL.md": _skill_markdown(pack_id, skill_title, skill_description, seconds, len(used)),
+        "WORKFLOW.md": _workflow_markdown(skill_title, skill_description, exported),
+        "references/CAPABILITIES.md": _capabilities_markdown(),
+        "references/RUNTIME.md": _runtime_markdown(exported, trigger),
+        "references/SAFETY.md": _safety_markdown(),
+    }
+    encoded = {name: text.encode("utf-8") for name, text in documents.items()}
+    checksums = {name: _sha256(payload) for name, payload in encoded.items()}
+    for action_id in used:
+        name = f"actions/{action_id}.json"
+        payload = (json.dumps(export_motion(groups[action_id]), ensure_ascii=False, indent=2) + "\n").encode()
+        encoded[name] = payload
+        checksums[name] = _sha256(payload)
+    from datetime import datetime
+
     skill = {
         "schema_version": SKILLPACK_SCHEMA,
         "id": pack_id,
         "title": skill_title,
         "description": skill_description,
-        "instructions": skill_instructions,
         "model": "r1",
-        "workflow": stamped,
-        "estimated_duration_s": None,
+        "workflow": exported,
+        "estimated_duration_s": seconds,
+        "package": {
+            "schema": "eduplatform-skill-bundle/v1",
+            "layout": "compact",
+            "entrypoint": "SKILL.md",
+            "student_document": "WORKFLOW.md",
+            "reference_documents": [
+                "references/CAPABILITIES.md",
+                "references/RUNTIME.md",
+                "references/SAFETY.md",
+            ],
+            "execution_mode": "workflow",
+            "workflow_entrypoint": "skill.json",
+            "model": "r1",
+            "hardware_authorized": False,
+            "intended_runtime": "simulation",
+            "angle_convention": ANGLE_CONVENTION,
+            "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+            "created_by": {"accountType": "user", "username": "r1-teacher-studio", "group": ""},
+            "blocks_used": builtin,
+            "custom_actions": used,
+            "capabilities": {
+                "protocol": "eduplatform-skill-tools/v1",
+                "model": "r1",
+                "simulation_only": True,
+                "actions": [_capability_row(action_id) for action_id in BUILTIN_LABELS],
+                "observations": [
+                    "camera_person",
+                    "camera_left_hand",
+                    "camera_right_hand",
+                    "camera_both_hands",
+                    "camera_near",
+                    "camera_person_near",
+                ],
+                "other_tools": [
+                    {"kind": "wait", "min_seconds": 0, "exclusive_minimum": True, "max_seconds": 10},
+                    {"kind": "say", "max_characters": 40},
+                ],
+            },
+            "checksums": checksums,
+            "requires": ["eduplatform browser simulation runtime"],
+        },
     }
     if trigger:
-        skill["trigger"] = trigger
-    skill_bytes = (json.dumps(skill, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    used = []
-    for action_id in _ids(stamped, "custom"):
-        if action_id not in used:
-            used.append(action_id)
-    entries: list[tuple[str, bytes]] = [("skill.json", skill_bytes)]
-    checksums = {"skill.json": "sha256:" + hashlib.sha256(skill_bytes).hexdigest()}
-    for action_id in used:
-        name = f"actions/{action_id}.json"
-        payload = (json.dumps(export_motion(groups[action_id]), ensure_ascii=False, indent=2) + "\n").encode()
-        entries.append((name, payload))
-        checksums[name] = "sha256:" + hashlib.sha256(payload).hexdigest()
-    builtin = []
-    for action_id in _ids(stamped, "builtin"):
-        if action_id not in builtin:
-            builtin.append(action_id)
-    from datetime import datetime, timezone
-
-    manifest = {
-        "schema_version": SKILLPACK_SCHEMA,
-        "pack_id": pack_id,
-        "title": skill_title,
-        "model": "r1",
-        "angle_convention": ANGLE_CONVENTION,
-        "units": {"angle": "radian", "time": "second"},
-        "hardware_authorized": False,
-        "intended_runtime": "simulation",
-        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
-        "created_by": {"accountType": "teacher", "username": "r1-teacher-studio", "group": ""},
-        "blocks_used": builtin,
-        "custom_actions": used,
-        "custom_actions_missing": [],
-        "custom_actions_rejected": [],
-        "estimated_duration_s": None,
-        "checksums": checksums,
-        "generator": {"platform": "r1-teacher-studio", "page": "skills"},
-        "notes": "Simulation artifact. Angles follow the platform MJCF convention, not hardware encoder commands.",
-    }
-    py_lines = [
-        "# -*- coding: utf-8 -*-",
-        f"# 技能：{skill_title}",
-        f"# 说明：{skill_description}",
-        "# 机型：r1",
-        "#",
-        "# 这是「参考实现」，用来说明这段技能的语义，不是可以直接驱动真机的脚本。",
-        "# robot 对象由运行方提供；平台导出的角度遵循 eduplatform-r1-mjcf/v1 约定，",
-        "# 是仿真角度而非真机编码器指令（见 manifest.json 的 hardware_authorized）。",
-        "def run(robot):",
-        *_render_py(stamped),
-        "    pass" if not stamped else "",
-    ]
-    custom_text = "、".join(used) if used else "无"
-    builtin_text = ", ".join(builtin) if builtin else "无"
-    readme = (
-        f"技能包：{skill_title}\n"
-        f"格式：{SKILLPACK_SCHEMA}\n"
-        "机型：r1\n\n"
-        f"这段技能做什么：{skill_description or '（无）'}\n\n"
-        "包里有什么\n"
-        "  manifest.json  这个包的身份信息与校验和，先看它\n"
-        "  skill.json     技能本体：积木流程（这是数据，机器要读的就是它）\n"
-        "  actions/       学生自己录的动作组，整份放在这里\n"
-        "  skill.py       同一段流程写成 Python 的样子，给人看的参考实现\n"
-        "  SKILL.md       可编辑的技能说明与传感器接口约定\n\n"
-        f"用到的平台内置动作（{len(builtin)} 个）：{builtin_text}\n"
-        f"自己录的动作（{len(used)} 个）：{custom_text}\n\n"
-        "workflow 的读法和 v3 相同：动作积木用 amount 和 unit；"
-        "前进/后退是步，转向是度，站立是秒，其余是次。\n"
-        "hardware_authorized 为 false。真机播放前由教师控制台把内置积木换成走跑白名单，"
-        "自定义动作组再换算肘关节，不能把文件直接当成编码器指令。\n"
-    )
+        skill["trigger"] = dict(trigger)
+    encoded["skill.json"] = (json.dumps(skill, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, data in entries:
+        for name, data in encoded.items():
             archive.writestr(name, data)
-        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-        archive.writestr("skill.py", "\n".join(line for line in py_lines if line != "") + "\n")
-        archive.writestr("SKILL.md", _skill_markdown(skill_title, skill_instructions))
-        archive.writestr("README.txt", readme)
     return buffer.getvalue()
 
 
@@ -520,6 +816,12 @@ def load_skill_zip(blob: bytes) -> dict:
         schema = skill.get("schema_version")
         if schema not in ACCEPTED_SCHEMAS:
             raise SkillError(f"不认识的技能包格式：{schema}")
+        package = skill.get("package") if isinstance(skill.get("package"), dict) else {}
+        for name, digest in (package.get("checksums") or {}).items():
+            if name not in names or not digest:
+                continue
+            if not _checksum_matches(str(digest), archive.read(name)):
+                raise SkillError(f"{name} 校验和不符。")
         if "manifest.json" in names:
             try:
                 manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -554,7 +856,7 @@ def load_skill_zip(blob: bytes) -> dict:
         "title": str(skill.get("title") or "").strip(),
         "description": str(skill.get("description") or "").strip(),
         "instructions": str(skill.get("instructions") or "").strip(),
-        "workflow": _label_steps(workflow, groups),
+        "workflow": _editor_steps(workflow, groups),
         "groups": list(groups.values()),
         "trigger": skill.get("trigger") if isinstance(skill.get("trigger"), dict) else None,
     }

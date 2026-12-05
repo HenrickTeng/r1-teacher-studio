@@ -53,6 +53,7 @@ def _from_zip(blob: bytes) -> dict:
             return {
                 "ok": True,
                 "kind": "skillpack",
+                "id": loaded["id"],
                 "title": loaded["title"],
                 "description": loaded["description"],
                 "instructions": loaded["instructions"],

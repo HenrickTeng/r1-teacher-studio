@@ -4,12 +4,16 @@ if (window.__labBooted) {
 } else {
 window.__labBooted = true;
 const LAB_ACTIONS = (window.R1_BLOCKS || []).map((block) => [block.id, block.label, block.unit, block.color]);
-const LAB_SAMPLE = `robot.stand()
+const LAB_SAMPLE = `# 可用指令：robot.stand() move(vx, seconds) turn(degrees) wave(times) raise_hand() salute() nod(times) stop() say("话") wait(seconds)
+# sit() 真机不执行。stand() 只把双臂收回准备姿态。循环会先展开成一条条 robot 指令。
+# move：vx 为正前进，为负后退。要写 ±0.5，1 秒大约一步。vx=0.2 走 1 秒只会倾一下，迈不出步。
+# turn：degrees 为正左转，为负右转。例如 90 是左转 90 度，-90 是右转 90 度。
+robot.stand()
 for guest in range(2):
     robot.wave(times=1)
     robot.say("你好")
     robot.wait(seconds=0.5)
-robot.move(vx=0.2, seconds=1)
+robot.move(vx=0.5, seconds=1)
 robot.turn(degrees=90)
 robot.nod(times=1)
 robot.stop()`;
@@ -36,6 +40,28 @@ let pyFailed = false;
 let pyRunToken = 0;
 
 const lab$ = (id) => document.getElementById(id);
+async function fillLibrary(box) {
+  if (!box) return;
+  const res = await fetch("/api/skill/library");
+  const data = await res.json().catch(() => ({}));
+  const current = box.value;
+  box.innerHTML = "";
+  const fresh = document.createElement("option");
+  fresh.value = "__new__";
+  fresh.textContent = "新建";
+  box.appendChild(fresh);
+  const titles = (data.skills || []).map((item) => item.name);
+  (data.skills || []).forEach((item) => {
+    const option = document.createElement("option");
+    option.value = item.id;
+    const repeated = titles.filter((name) => name === item.name).length > 1;
+    option.textContent = repeated ? `${item.name}（${item.id}）` : item.name;
+    box.appendChild(option);
+  });
+  if ([...box.options].some((option) => option.value === current)) box.value = current;
+  else box.value = "__new__";
+}
+
 async function labApi(path, body) {
   const res = await fetch(path, {
     method: "POST",
@@ -436,56 +462,82 @@ function renderSheet() {
   if (sheetKey === skill.id) return;
   sheetKey = skill.id;
   host.innerHTML = "";
-  const head = document.createElement("div");
-  head.className = "sheet-row";
-  const heading = document.createElement("strong");
-  heading.textContent = "说明书";
-  const edit = document.createElement("button");
-  edit.type = "button";
-  edit.textContent = "编辑内部流程";
-  edit.onclick = () => openSkillEditor(skill.id);
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.className = "ghost";
-  remove.textContent = "删除";
-  remove.onclick = () => removeSkill(skill.id);
-  head.append(heading, edit, remove);
+  const box = document.createElement("details");
+  box.className = "proj-sheet";
+  box.open = true;
+  const summary = document.createElement("summary");
+  const titleOf = () => "什么时候用这张 Skill" + (skill.name ? " · " + skill.name : "");
+  summary.textContent = titleOf();
+  const hint = (text) => {
+    const line = document.createElement("p");
+    line.className = "hint sheet-hint";
+    line.textContent = text;
+    return line;
+  };
+  const nameLabel = document.createElement("label");
+  nameLabel.className = "sheet-field";
+  nameLabel.append(document.createTextNode("名字"));
   const name = document.createElement("input");
   name.value = skill.name || "";
   name.maxLength = 30;
-  name.placeholder = "名字";
+  name.placeholder = "如：来访欢迎";
   name.oninput = () => {
     skill.name = name.value.slice(0, 30);
+    summary.textContent = titleOf();
     const card = document.querySelector(`[data-skill-id="${skill.id}"] strong`);
     if (card) card.textContent = skill.name;
     rememberProject();
   };
+  nameLabel.append(name);
+  const grid = document.createElement("div");
+  grid.className = "sheet-grid";
+  const triggerLabel = document.createElement("label");
+  triggerLabel.className = "sheet-field";
+  triggerLabel.append(document.createTextNode("访客说到这些词，就用它"));
   const triggers = document.createElement("input");
   triggers.value = (skill.triggers || []).join("、");
-  triggers.placeholder = "访客说什么时用它，用顿号隔开";
+  triggers.placeholder = "如：你好、介绍，用顿号隔开";
   triggers.oninput = () => {
     skill.triggers = parseTriggers(triggers.value);
     const small = document.querySelector(`[data-skill-id="${skill.id}"] small`);
     if (small) small.textContent = skill.triggers.join(" / ") || "还没写调用时机";
     rememberProject();
   };
+  triggerLabel.append(triggers, hint("词和词之间用顿号隔开。对话测试关掉大模型时，就按这些词选这张 Skill。"));
+  grid.append(nameLabel, triggerLabel);
+  const actions = document.createElement("div");
+  actions.className = "sheet-actions";
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.textContent = "改里面的积木";
+  edit.onclick = () => openSkillEditor(skill.id);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "ghost";
+  remove.textContent = "从项目里删掉";
+  remove.onclick = () => removeSkill(skill.id);
+  actions.append(edit, remove);
+  const aiOption = document.createElement("div");
+  aiOption.className = "sheet-option";
   const ai = document.createElement("label");
   ai.className = "check";
   const aiBox = document.createElement("input");
   aiBox.type = "checkbox";
   aiBox.checked = !!skill.aiReply;
-  ai.append(aiBox, document.createTextNode(" AI 照资料回答"));
+  ai.append(aiBox, document.createTextNode(" 访客提问时，先按资料回答"));
+  const materials = document.createElement("textarea");
+  materials.rows = 3;
+  materials.placeholder = "把展品介绍等资料贴在这里。勾上上面那一项后才会用到。";
+  materials.value = skill.materials || "";
+  materials.oninput = () => { skill.materials = materials.value.slice(0, 2000); rememberProject(); };
+  const endOption = document.createElement("div");
+  endOption.className = "sheet-option";
   const end = document.createElement("label");
   end.className = "check";
   const endBox = document.createElement("input");
   endBox.type = "checkbox";
   endBox.checked = skill.role === "end";
-  end.append(endBox, document.createTextNode(" 这是道别"));
-  const materials = document.createElement("textarea");
-  materials.rows = 3;
-  materials.placeholder = "资料。勾上「AI 照资料回答」后，问答会带着这段内容。";
-  materials.value = skill.materials || "";
-  materials.oninput = () => { skill.materials = materials.value.slice(0, 2000); rememberProject(); };
+  end.append(endBox, document.createTextNode(" 这张是道别，做完这次接待就结束"));
   const syncExtra = () => {
     skill.aiReply = aiBox.checked;
     skill.role = endBox.checked ? "end" : "normal";
@@ -495,7 +547,10 @@ function renderSheet() {
   aiBox.onchange = syncExtra;
   endBox.onchange = syncExtra;
   materials.classList.toggle("hidden", !skill.aiReply);
-  host.append(head, name, triggers, ai, end, materials);
+  aiOption.append(ai, hint("勾上后可以贴资料。本机点运行时，机器人仍只做积木里的动作，不会照资料开口回答。"), materials);
+  endOption.append(end, hint("勾上后会记成道别。本机按箭头运行项目时，做完它还会继续后面的 Skill。"));
+  box.append(summary, grid, actions, aiOption, endOption);
+  host.appendChild(box);
 }
 
 function openSkillEditor(id) {
@@ -598,15 +653,38 @@ if (lab$("proj-canvas")) {
     event.target.value = "";
     if (file && window.R1Preview) window.R1Preview.open(file, "project");
   };
-  lab$("proj-add").onclick = () => {
+  fillLibrary(lab$("proj-library"));
+  lab$("proj-add").onclick = async () => {
+    const choice = lab$("proj-library").value || "__new__";
     const index = project.skills.length;
-    project.skills.push({ id: "s" + Date.now().toString(36), name: "新 Skill", purpose: "", triggers: [], x: 24 + (index % 3) * 220, y: 140, workflow: [] });
+    const spot = { x: 24 + (index % 3) * 220, y: 140 };
+    let skill;
+    if (choice === "__new__") {
+      skill = { id: "s" + Date.now().toString(36), name: "新 Skill", purpose: "", triggers: [], ...spot, workflow: [] };
+    } else {
+      const data = await labApi("/api/skill/library/load", { name: choice });
+      if (!data.workflow) { lab$("proj-status").textContent = data.error || "打不开。"; return; }
+      const triggers = data.trigger && data.trigger.kind === "voice" && data.trigger.wake ? [data.trigger.wake] : [];
+      skill = {
+        id: "s" + Date.now().toString(36),
+        name: data.title || choice,
+        purpose: data.description || "",
+        triggers,
+        ...spot,
+        workflow: data.workflow,
+      };
+    }
+    project.skills.push(skill);
     if (project.skills.length > 1) {
       const prev = project.skills[project.skills.length - 2];
-      const last = project.skills[project.skills.length - 1];
-      project.edges.push({ from: prev.id, to: last.id, label: "然后" });
+      project.edges.push({ from: prev.id, to: skill.id, label: "然后" });
     }
+    selectedSkill = skill.id;
+    rememberProject();
     renderProject();
+    lab$("proj-status").textContent = choice === "__new__"
+      ? "已加一张空 Skill。双击可以编辑积木。"
+      : `已把「${skill.name}」加进这个项目。点「运行这个 Skill」就做这一张。`;
   };
   lab$("proj-ai-send").onclick = async () => {
     const note = lab$("proj-ai-note");
@@ -875,16 +953,19 @@ import json
 _calls = []
 class _Robot:
     def __getattr__(self, name):
-        def _call(*_a, **kw):
-            _calls.append([name, kw])
+        def _call(*args, **kw):
+            _calls.append([name, list(args), kw])
         return _call
 robot = _Robot()
 `);
       await window.__py.runPythonAsync(code);
       const calls = window.__py.runPython("json.dumps(_calls)");
-      source = JSON.parse(calls).map(([name, kw]) => {
-        const args = Object.entries(kw).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join(", ");
-        return `robot.${name}(${args})`;
+      source = JSON.parse(calls).map(([name, args, kw]) => {
+        const parts = [
+          ...(args || []).map((value) => JSON.stringify(value)),
+          ...Object.entries(kw || {}).map(([key, value]) => `${key}=${JSON.stringify(value)}`),
+        ];
+        return `robot.${name}(${parts.join(", ")})`;
       }).join("\n");
       logPy("Python 已执行，得到 " + (source ? source.split("\n").length : 0) + " 条指令。");
     } catch (error) {
@@ -1046,6 +1127,7 @@ if (lab$("stereo-port")) {
 window.R1Project = {
   isEditing() { return editingProject; },
   closeEditor() { closeSkillEditor(); },
+  refreshLibrary() { fillLibrary(lab$("proj-library")); },
 };
 window.R1Lab = {
   showProject(data) {

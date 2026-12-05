@@ -404,6 +404,30 @@ def test_teleop_hold_sends_a_step_long_enough_to_walk(tmp_path):
     assert "STOP" in backend.events
 
 
+def test_loco_probe_sends_the_duration_you_type(tmp_path):
+    from r1_agent.executor import SimulatedBackend
+    from r1_studio.camera import FrameSource
+    from r1_studio.session import StudioSession
+
+    backend = SimulatedBackend()
+    session = StudioSession(
+        backend=backend,
+        camera=FrameSource(None),
+        hardware=False,
+        groups_path=tmp_path / "g.json",
+    )
+    one = session.probe_loco(0.5, 0.0, 0.0, 1.6)
+    assert one["ok"] is True
+    assert one["command"] == "SetVelocity(0.50, 0.00, 0.00, 1.60)"
+    assert "DRIVE 0.500 0.000 0.000 1.60" in backend.events
+    side = session.probe_loco(0.0, -0.5, 0.0, 1.0)
+    assert side["vy"] == -0.5
+    assert side["duration"] == 1.0
+    clipped = session.probe_loco(2.0, 0.0, 0.0, 9.0)
+    assert clipped["vx"] == 0.5
+    assert clipped["duration"] == 4.0
+
+
 def test_wrestle_blocks_walk_until_reboot_cleared(tmp_path):
     from r1_agent.executor import SimulatedBackend
     from r1_studio.camera import FrameSource

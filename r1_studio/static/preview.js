@@ -86,7 +86,10 @@
       showTab("blocks");
       if (window.R1Blocks) window.R1Blocks.show("flow");
       if (window.R1Flow) window.R1Flow.load(data);
-      if ($("flow-error")) $("flow-error").textContent = "已按技能包里的积木流程预览。";
+      const note = window.R1Flow && window.R1Flow.keepInLibrary
+        ? await window.R1Flow.keepInLibrary()
+        : "已按技能包里的积木流程预览。";
+      if ($("flow-error")) $("flow-error").textContent = note;
       return;
     }
     if (data.kind === "project") {

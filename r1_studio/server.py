@@ -36,6 +36,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             return self._json(200, self.session.state())
         if path == "/api/catalog":
             return self._json(200, self.session.catalog_payload())
+        if path == "/api/skill/library":
+            return self._json(200, self.session.list_saved_skills())
         if path == "/api/depth":
             return self._json(200, self.session.debug_stereo())
         self.send_error(404)
@@ -47,6 +49,16 @@ class StudioHandler(BaseHTTPRequestHandler):
             if path == "/api/mode":
                 self.session.set_mode(str(payload.get("mode") or "idle"))
                 return self._json(200, self.session.state())
+            if path == "/api/loco/probe":
+                return self._json(
+                    200,
+                    self.session.probe_loco(
+                        float(payload.get("vx") or 0),
+                        float(payload.get("vy") or 0),
+                        float(payload.get("omega") or 0),
+                        float(payload.get("duration") or 0),
+                    ),
+                )
             if path == "/api/teleop":
                 keys = payload.get("keys") or []
                 if payload.get("vx") is not None:
@@ -127,7 +139,20 @@ class StudioHandler(BaseHTTPRequestHandler):
             if path == "/api/motion/play":
                 return self._json(200, self.session.play_motion_group(str(payload.get("id") or "")))
             if path == "/api/skill/run":
-                return self._json(200, self.session.run_skill(payload.get("workflow") or []))
+                trigger = payload.get("trigger")
+                return self._json(
+                    200,
+                    self.session.run_skill(
+                        payload.get("workflow") or [],
+                        trigger if isinstance(trigger, dict) else None,
+                    ),
+                )
+            if path == "/api/skill/library":
+                return self._json(200, self.session.list_saved_skills())
+            if path == "/api/skill/library/save":
+                return self._json(200, self.session.save_flow_skill(payload, overwrite=bool(payload.get("overwrite"))))
+            if path == "/api/skill/library/load":
+                return self._json(200, self.session.load_saved_skill(str(payload.get("name") or "")))
             if path == "/api/skill/export":
                 blob = self.session.export_skill(payload)
                 return self._bytes(200, blob, "application/zip", "skillpack.zip")

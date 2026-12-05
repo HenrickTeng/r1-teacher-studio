@@ -39,6 +39,18 @@ def test_pose_shoulder_is_much_closer_than_full_body_on_torso_box():
     assert abs(estimate.meters - close) < 1e-6
 
 
+def test_fisheye_face_box_is_within_a_meter():
+    import numpy as np
+
+    from r1_studio.depth import R1_VIDEO_HFOV_DEG, estimate_distance
+
+    frame = np.zeros((720, 1280, 3), dtype="uint8")
+    face = (0.30, 0.18, 0.72, 0.70)
+    estimate, _preview = estimate_distance(frame, [face], fov_deg=R1_VIDEO_HFOV_DEG)
+    assert estimate.source == "fisheye-head"
+    assert estimate.meters is not None and estimate.meters < 1.0
+
+
 def test_split_stereo_and_zones():
     import numpy as np
 
@@ -126,6 +138,10 @@ def test_greet_mode_blocks_walk_and_close_range_arms(tmp_path):
     )
     session.set_mode("greet")
     assert session.mode == "greet"
+    session._stop_live.set()
+    thread = session._live_thread
+    if thread is not None:
+        thread.join(timeout=1.0)
     session._greet.zone = "greet"
     session._greet.meters = 1.0
     backend.events.clear()

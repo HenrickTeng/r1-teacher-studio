@@ -5,7 +5,7 @@ import math
 import threading
 import time
 
-from r1_agent.asr import select_transcript
+from r1_agent.asr import compact_speech, select_transcript, wake_matches
 from r1_agent.arm_safety import DT_S, move_duration_s, slew_toward
 from r1_agent.catalog import Action
 from r1_agent.elbow_map import pose13_elbows_human_to_hw
@@ -206,6 +206,7 @@ class DdsRobot:
         self._moving = False
         self._drive_seq = 0
         self._drive_owner = False
+        self._arm_weight = 0.0
 
     def _on_lowstate(self, msg) -> None:
         self._state = msg
@@ -263,7 +264,8 @@ class DdsRobot:
             raise RuntimeError("IMU envelope exceeded")
 
     def _publish(self, pose: list[float], weight: float) -> None:
-        self._cmd.mode_pr = int(max(0.0, min(1.0, weight)) * 100)
+        self._arm_weight = max(0.0, min(1.0, float(weight)))
+        self._cmd.mode_pr = int(self._arm_weight * 100)
         for index, joint in enumerate(JOINTS):
             cmd = self._cmd.motor_cmd[joint]
             cmd.q = pose[index]
@@ -307,6 +309,35 @@ class DdsRobot:
         code = self._tts.TtsMaker(text, 0)
         if code != 0:
             raise RuntimeError(f"TTS failed with code {code}")
+
+    def wait_for_phrase(self, phrase: str, timeout_s: float = 25.0, minimum_confidence: float = 0.35) -> str:
+        """听到包含唤醒词的一句就返回，不等句末静音。没听到返回空字符串。"""
+        if not compact_speech(phrase):
+            return ""
+        self._audio_lines = []
+        started = time.time()
+        last_count = 0
+        while time.time() - started < timeout_s:
+            if self._estop:
+                raise RuntimeError("soft estop: motion blocked")
+            if len(self._audio_lines) != last_count:
+                last_count = len(self._audio_lines)
+                print(f"ASR packet: {self._audio_lines[-1]}", flush=True)
+                for line in self._audio_lines:
+                    try:
+                        message = json.loads(line)
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+                    text = message.get("text")
+                    confidence = message.get("confidence", 1.0)
+                    if not isinstance(text, str):
+                        continue
+                    if not isinstance(confidence, (int, float)) or confidence < minimum_confidence:
+                        continue
+                    if wake_matches(phrase, text):
+                        return text
+            time.sleep(0.05)
+        return ""
 
     def listen(self, timeout_s: int = 45, minimum_confidence: float = 0.45, silence_s: float = 3.0) -> str:
         self._audio_lines = []
@@ -406,10 +437,17 @@ class DdsRobot:
 
     def move(self, action: Action | str) -> None:
         name = action if isinstance(action, str) else action.name
-        command = LOCO.get(name)
-        if command is None:
-            raise RuntimeError(f"unknown loco action: {name}")
-        vx, vy, omega, duration = command
+        args = {} if isinstance(action, str) else (action.args or {})
+        if "vx" in args and "duration" in args:
+            vx = float(args.get("vx") or 0.0)
+            vy = float(args.get("vy") or 0.0)
+            omega = float(args.get("omega") or 0.0)
+            duration = float(args["duration"])
+        else:
+            command = LOCO.get(name)
+            if command is None:
+                raise RuntimeError(f"unknown loco action: {name}")
+            vx, vy, omega, duration = command
         if duration <= 0:
             with self._loco_lock:
                 stop = self._loco.StopMove()
@@ -457,8 +495,10 @@ class DdsRobot:
         self._ensure_loco()
         fsm = self._fsm_id(block=True)
         self._need_walk(fsm)
-        if self._state is not None:
+        if self._state is not None and self._arm_weight > 0.05:
+            # 上一次停步或手臂若还占着 rt/arm_sdk，紧接着的 SetVelocity 会被丢掉。
             self._publish(self._pose(), 0.0)
+            time.sleep(0.25)
         duration = max(0.0, float(duration))
         with self._loco_lock:
             if self._estop:
@@ -549,12 +589,11 @@ class DdsRobot:
         self._q_cmd = self._pose()
 
     def stop(self) -> None:
+        """只停走路。不再把上肢权重拉到 1，否则下一步 SetVelocity 不会走。"""
         if not self._loco_lock.acquire(timeout=0.2):
             return
         try:
+            self._drive_owner = False
             self._stop_locked()
-            if self._state is not None:
-                self._q_cmd = self._pose()
-                self._publish(self._q_cmd, 1.0)
         finally:
             self._loco_lock.release()

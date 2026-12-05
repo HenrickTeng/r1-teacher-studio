@@ -8,11 +8,17 @@ DANGER_M = 0.30
 CAUTION_M = 0.50
 GREET_MIN_M = 0.50
 GREET_MAX_M = 1.80
-PERSON_HEIGHT_M = 1.65
-# 机载超广角：把 Pose 的肩宽/躯干当「全身 1.65 m」会把距离放大好几倍。
-SHOULDER_WIDTH_M = 0.38
-TORSO_LENGTH_M = 0.52
+# 参考尺寸按偏矮的同学来取。个子高的人在画面里更大，会被估得更近；
+# 若按成人身高，个子没那么高的同学会被估得更远，机器人可能靠过去。
+PERSON_HEIGHT_M = 1.45
+HEAD_HEIGHT_M = 0.20
+SHOULDER_WIDTH_M = 0.32
+TORSO_LENGTH_M = 0.44
+# 判断「近」时再乘这一档。显示和比较都用偏近的数，不追求正好 1 米。
+SAFETY_DISTANCE_SCALE = 0.8
 R1_HFOV_DEG = 120.0
+# video-hub 单目接近 180° 等距鱼眼。近距迎宾和「1 米内」都用这个，不用 120° 针孔。
+R1_VIDEO_HFOV_DEG = 176.0
 LAPTOP_HFOV_DEG = 70.0
 # R1 头部双目大约 6 cm；没有标定文件时用这个数量级。
 DEFAULT_BASELINE_M = 0.06
@@ -42,6 +48,28 @@ def split_stereo(frame):
         return frame, None
     width = frame.shape[1] // 2
     return frame[:, :width], frame[:, width : width * 2]
+
+
+def _uses_fisheye(fov_deg: float) -> bool:
+    return fov_deg >= 150.0
+
+
+def span_distance_m(pixel_span: float, real_m: float, frame_width: int, fov_deg: float) -> float | None:
+    """像素跨度换成距离。鱼眼用等距模型 θ=像素/焦距，再 d=(尺寸/2)/tan(θ/2)。"""
+    import math
+
+    if pixel_span < 1 or frame_width < 8 or real_m <= 0 or fov_deg <= 1:
+        return None
+    if _uses_fisheye(fov_deg):
+        theta = pixel_span / frame_width * math.radians(fov_deg)
+        if theta < 0.02 or theta > math.radians(170):
+            return None
+        meters = (real_m / 2.0) / math.tan(theta / 2.0)
+    else:
+        meters = real_m * focal_px(frame_width, fov_deg=fov_deg) / pixel_span
+    if meters < 0.08 or meters > 8.0:
+        return None
+    return float(meters)
 
 
 def focal_px(width: int, *, fov_deg: float = 70.0) -> float:
@@ -128,15 +156,14 @@ def pose_distance_m(
     """用肩宽或肩-髋长度估距。不要把半身框当成 1.65 m 全身。"""
     if not landmarks or frame_width < 8 or frame_height < 8:
         return None, "no-pose"
-    fx = focal_px(frame_width, fov_deg=fov_deg)
     candidates: list[tuple[float, str]] = []
     lsh = _lm_xy(landmarks, L_SH) if _visible(landmarks, L_SH) else None
     rsh = _lm_xy(landmarks, R_SH) if _visible(landmarks, R_SH) else None
     if lsh and rsh:
         shoulder_px = abs(rsh[0] - lsh[0]) * frame_width
         if shoulder_px >= 12:
-            meters = SHOULDER_WIDTH_M * fx / shoulder_px
-            if 0.12 <= meters <= 6.5:
+            meters = span_distance_m(shoulder_px, SHOULDER_WIDTH_M, frame_width, fov_deg)
+            if meters is not None:
                 candidates.append((meters, "pose-shoulder"))
     lhp = _lm_xy(landmarks, L_HIP) if _visible(landmarks, L_HIP) else None
     rhp = _lm_xy(landmarks, R_HIP) if _visible(landmarks, R_HIP) else None
@@ -145,8 +172,8 @@ def pose_distance_m(
         mid_hp = ((lhp[0] + rhp[0]) / 2, (lhp[1] + rhp[1]) / 2)
         torso_px = abs(mid_hp[1] - mid_sh[1]) * frame_height
         if torso_px >= 16:
-            meters = TORSO_LENGTH_M * fx / torso_px
-            if 0.12 <= meters <= 6.5:
+            meters = span_distance_m(torso_px, TORSO_LENGTH_M, frame_width, fov_deg)
+            if meters is not None:
                 candidates.append((meters, "pose-torso"))
     nose = _lm_xy(landmarks, NOSE) if _visible(landmarks, NOSE, min_vis=0.25) else None
     lank = _lm_xy(landmarks, L_ANKLE) if _visible(landmarks, L_ANKLE, min_vis=0.25) else None
@@ -155,8 +182,8 @@ def pose_distance_m(
     if nose and foot:
         height_px = abs(foot[1] - nose[1]) * frame_height
         if height_px >= 40:
-            meters = PERSON_HEIGHT_M * fx / height_px
-            if 0.12 <= meters <= 6.5:
+            meters = span_distance_m(height_px, PERSON_HEIGHT_M, frame_width, fov_deg)
+            if meters is not None:
                 candidates.append((meters, "pose-height"))
     if not candidates:
         return None, "pose-weak"
@@ -350,6 +377,11 @@ def estimate_distance(
         meters = median_depth_in_box(disparity, box, fx=fx, baseline_m=baseline_m)
         if meters is not None:
             return DistanceEstimate(meters, "stereo", box, True), preview
+    if _uses_fisheye(fov) and box is not None:
+        metric, tag = _visible_extent(box, landmarks)
+        fisheye_m = span_distance_m((box[3] - box[1]) * height, metric, width, fov)
+        if tag == "head" and fisheye_m is not None and (pose_m is None or fisheye_m < pose_m):
+            return DistanceEstimate(fisheye_m, "fisheye-head", box, False), preview
     if pose_m is not None:
         return DistanceEstimate(pose_m, pose_src, box, native), preview
     if native and box is not None:
@@ -361,8 +393,34 @@ def estimate_distance(
         return DistanceEstimate(None, "no-person"), preview
     metric = TORSO_LENGTH_M if landmarks else PERSON_HEIGHT_M
     source = "bbox-torso" if landmarks else "bbox"
-    meters = bbox_distance_m(box, height, person_height_m=metric, fy=fx, frame_width=width)
+    if _uses_fisheye(fov):
+        meters = span_distance_m((box[3] - box[1]) * height, metric, width, fov)
+        source = f"fisheye-{source}"
+    else:
+        meters = bbox_distance_m(box, height, person_height_m=metric, fy=fx, frame_width=width)
     return DistanceEstimate(meters, source, box, False), preview
+
+
+def _visible_extent(box: tuple[float, float, float, float] | None, landmarks) -> tuple[float, str]:
+    """贴脸时框里往往只剩头。这时不能再按 1.65 米身高倒推。"""
+    ankles = False
+    if landmarks:
+        ankles = _visible(landmarks, L_ANKLE, min_vis=0.25) or _visible(landmarks, R_ANKLE, min_vis=0.25)
+    if box is not None and not ankles:
+        box_h = box[3] - box[1]
+        box_w = box[2] - box[0]
+        if box_h >= 0.22 and box_w >= box_h * 0.65:
+            return HEAD_HEIGHT_M, "head"
+    if landmarks:
+        return TORSO_LENGTH_M, "torso"
+    return PERSON_HEIGHT_M, "body"
+
+
+def guard_distance(meters: float | None) -> float | None:
+    """把估距再拉近一档。近距迎宾和技能里的「几米内」都用这个数做决定。"""
+    if meters is None:
+        return None
+    return meters * SAFETY_DISTANCE_SCALE
 
 
 def classify_zone(meters: float | None) -> str:
