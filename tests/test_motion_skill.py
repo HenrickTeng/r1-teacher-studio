@@ -83,6 +83,30 @@ def test_skill_turn_keeps_velocity_args():
     assert action.args["duration"] == 1.571
 
 
+def test_if_runs_only_the_chosen_branch_and_side_step_maps():
+    catalog = load_catalog()
+    chosen = expand_workflow(
+        [{
+            "kind": "if",
+            "simBranch": "else",
+            "then": [{"kind": "action", "id": "wave", "amount": 1, "source": "builtin"}],
+            "else": [{"kind": "action", "id": "side_left", "amount": 1, "source": "builtin"}],
+        }],
+        {},
+        catalog,
+    )
+    assert chosen[0]["action"].name == "move_left_slow"
+    try:
+        expand_workflow(
+            [{"kind": "if", "then": [], "else": []}],
+            {},
+            catalog,
+        )
+        assert False
+    except SkillError:
+        pass
+
+
 def test_python_and_session_playback(tmp_path):
     catalog = load_catalog()
     planned = compile_python("robot.wave(times=2)\nrobot.stop()\nrobot.nod()", catalog)

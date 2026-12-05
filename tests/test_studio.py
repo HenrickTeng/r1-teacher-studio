@@ -627,7 +627,7 @@ def test_studio_http_and_custom_group(tmp_path):
     port = httpd.server_address[1]
     try:
         home = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=3).read()
-        assert "图形化编程".encode() in home
+        assert "用积木拼技能".encode() in home
         assert "语音问答".encode() in home
         assert "动作模仿".encode() in home
         assert "扳手腕".encode() in home

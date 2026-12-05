@@ -3,23 +3,12 @@ if (window.__labBooted) {
   /* 页面里加载了两份时，第二份直接停。 */
 } else {
 window.__labBooted = true;
-const LAB_ACTIONS = [
-  ["walk_forward", "前进", "步", "move"],
-  ["walk_back", "后退", "步", "move"],
-  ["turn_left", "左转", "度", "turn"],
-  ["turn_right", "右转", "度", "turn"],
-  ["stand", "站立", "秒", "arm"],
-  ["wave", "招手", "次", "arm"],
-  ["raise_hand", "举手", "次", "arm"],
-  ["salute", "抱拳", "次", "arm"],
-  ["nod", "点头", "次", "arm"],
-  ["shake_head", "摇头", "次", "arm"],
-  ["stretch", "伸懒腰", "次", "arm"],
-  ["toss", "抛手", "次", "arm"],
-];
-const LAB_SAMPLE = `# robot.stand()
-robot.wave(times=2)
-robot.say("你好")
+const LAB_ACTIONS = (window.R1_BLOCKS || []).map((block) => [block.id, block.label, block.unit, block.color]);
+const LAB_SAMPLE = `robot.stand()
+for guest in range(2):
+    robot.wave(times=1)
+    robot.say("你好")
+    robot.wait(seconds=0.5)
 robot.move(vx=0.2, seconds=1)
 robot.turn(degrees=90)
 robot.nod(times=1)
@@ -33,8 +22,14 @@ const SKILL_MD_EXAMPLE = {
 const SITUATIONS = ["一位家长走到门口", "一个同学只是路过", "有人说：你好"];
 
 const labSteps = [];
+let labInsert = null;
 let project = null;
 let selectedSkill = null;
+let projectLive = false;
+let editingProject = false;
+let flowBackup = null;
+let sheetKey = "";
+let lastPick = { id: "", at: 0 };
 let pyEditor = null;
 let pyReady = false;
 let pyFailed = false;
@@ -52,15 +47,15 @@ async function labApi(path, body) {
 }
 
 function defaultAmount(id) {
-  if (id.startsWith("turn_")) return 90;
-  if (id === "stand") return 1;
+  const block = (window.R1_BLOCKS || []).find((item) => item.id === id);
+  if (block) return block.amount;
   return 1;
 }
 
 function renderPalette() {
   const box = lab$("skill-palette");
   if (!box) return;
-  box.innerHTML = "";
+  box.innerHTML = "<p class=\"palette-title\">动作积木</p>";
   for (const [id, label, unit, color] of LAB_ACTIONS) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -71,8 +66,17 @@ function renderPalette() {
   }
 }
 
+function labTarget() {
+  if (!labInsert) return labSteps;
+  const step = labSteps[labInsert.index];
+  if (!step) return labSteps;
+  if (labInsert.branch === "then") return step.then;
+  if (labInsert.branch === "else") return step.else;
+  return step.children || labSteps;
+}
+
 function addLabStep(step) {
-  labSteps.push(step);
+  labTarget().push(step);
   renderLabSteps();
 }
 
@@ -80,25 +84,65 @@ function renderLabSteps() {
   const list = lab$("lab-skill-steps");
   if (!list) return;
   list.innerHTML = "";
-  labSteps.forEach((step, index) => {
-    const li = document.createElement("li");
-    li.className = "block " + (step.kind === "say" ? "say" : step.kind === "wait" ? "wait" : "arm");
-    const text = step.kind === "say" ? `说「${step.text}」` : step.kind === "wait" ? `等待 ${step.seconds} 秒` : `${step.label} ${step.amount}${step.unit}`;
-    li.innerHTML = `<span>${text}</span>`;
-    const del = document.createElement("button");
-    del.type = "button";
-    del.textContent = "×";
-    del.onclick = () => { labSteps.splice(index, 1); renderLabSteps(); };
-    li.appendChild(del);
-    list.appendChild(li);
-  });
+  const paint = (host, items, nested) => {
+    items.forEach((step, index) => {
+      const li = document.createElement("li");
+      li.className = "flow-card";
+      const text = step.kind === "say" ? `说「${step.text}」` : step.kind === "wait" ? `等待 ${step.seconds} 秒` : step.kind === "for" ? `循环 ${step.times} 次` : step.kind === "if" ? `判断 · 试跑走${step.simBranch === "else" ? "否则" : "成立"}` : `${step.label} ${step.amount}${step.unit}`;
+      li.textContent = text + " ";
+      if (!nested) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "ghost";
+        del.textContent = "删除";
+        del.onclick = () => { items.splice(index, 1); if (labInsert && labInsert.index === index) labInsert = null; renderLabSteps(); };
+        li.appendChild(del);
+        if (step.kind === "for" || step.kind === "if") {
+          const focus = document.createElement("button");
+          focus.type = "button";
+          focus.className = "ghost";
+          focus.textContent = "往里面加";
+          focus.onclick = () => { labInsert = { index, branch: step.kind === "if" ? "then" : "children" }; renderLabSteps(); };
+          li.appendChild(focus);
+          if (step.kind === "if") {
+            const flip = document.createElement("button");
+            flip.type = "button";
+            flip.className = "ghost";
+            flip.textContent = "换试跑分支";
+            flip.onclick = () => { step.simBranch = step.simBranch === "else" ? "then" : "else"; renderLabSteps(); };
+            li.appendChild(flip);
+          }
+        }
+      }
+      host.appendChild(li);
+      if (step.kind === "for") {
+        const ol = document.createElement("ol");
+        ol.className = "flow-tree";
+        paint(ol, step.children, true);
+        li.appendChild(ol);
+      }
+      if (step.kind === "if") {
+        ["then", "else"].forEach((branch) => {
+          const ol = document.createElement("ol");
+          ol.className = "flow-tree";
+          paint(ol, step[branch], true);
+          li.appendChild(ol);
+        });
+      }
+    });
+  };
+  paint(list, labSteps, false);
+  const err = lab$("lab-skill-error");
+  if (err && !err.textContent) err.textContent = labInsert ? "新积木会加进选中的循环或判断。" : "";
 }
 
-function workflowPayload() {
-  return labSteps.map((step) => {
+function workflowPayload(source = labSteps) {
+  return source.map((step) => {
     if (step.kind === "say") return { kind: "say", text: step.text };
     if (step.kind === "wait") return { kind: "wait", seconds: step.seconds };
-    return { kind: "action", source: "builtin", id: step.id, amount: step.amount, unit: step.unit, label: step.label };
+    if (step.kind === "for") return { kind: "for", times: step.times, var: step.var || "i", children: workflowPayload(step.children || []) };
+    if (step.kind === "if") return { kind: "if", simBranch: step.simBranch || "then", then: workflowPayload(step.then || []), else: workflowPayload(step.else || []) };
+    return { kind: "action", source: step.source || "builtin", id: step.id, amount: step.amount, unit: step.unit, label: step.label };
   });
 }
 
@@ -113,13 +157,23 @@ if (lab$("skill-say-add")) {
     addLabStep({ kind: "say", text: text.slice(0, 40) });
   };
   lab$("skill-wait-add").onclick = () => addLabStep({ kind: "wait", seconds: 1 });
+  if (lab$("skill-for-add")) lab$("skill-for-add").onclick = () => addLabStep({ kind: "for", times: 2, var: "i", children: [] });
+  if (lab$("skill-if-add")) lab$("skill-if-add").onclick = () => addLabStep({ kind: "if", simBranch: "then", then: [], else: [] });
   lab$("lab-skill-run").onclick = async () => {
     const err = lab$("lab-skill-error");
     if (!labSteps.length) { err.textContent = "先从左边点一块积木。"; return; }
-    err.textContent = "正在发给 R1…";
-    await armSkills();
-    const data = await labApi("/api/skill/run", { workflow: workflowPayload() });
-    err.textContent = data.error || data.reply || "";
+    if (!window.R1SkillRun.hold()) {
+      err.textContent = "上一条还在运行。这次点击已忽略，不会再排队。";
+      return;
+    }
+    try {
+      err.textContent = "正在运行这个 Skill…";
+      await armSkills();
+      const data = await labApi("/api/skill/run", { workflow: workflowPayload() });
+      err.textContent = data.error || data.reply || "这个 Skill 已运行完。";
+    } finally {
+      window.R1SkillRun.release();
+    }
   };
   lab$("lab-skill-export").onclick = async () => {
     const res = await fetch("/api/skill/export", {
@@ -196,6 +250,9 @@ function fillProjectList() {
 function renderProject() {
   const canvas = lab$("proj-canvas");
   if (!canvas || !project) return;
+  if (!project.skills.some((skill) => skill.id === selectedSkill)) {
+    selectedSkill = project.skills[0] ? project.skills[0].id : null;
+  }
   canvas.innerHTML = "";
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("width", "100%");
@@ -214,31 +271,88 @@ function renderProject() {
     line.setAttribute("y1", a.y + 36);
     line.setAttribute("x2", b.x);
     line.setAttribute("y2", b.y + 36);
-    line.setAttribute("stroke", "#94a3b8");
+    line.setAttribute("stroke", "#10b981");
     line.setAttribute("stroke-width", "2");
     svg.appendChild(line);
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "edge-chip";
+    chip.textContent = edge.label ? edge.label : "×";
+    chip.title = "点掉这条线，可以重新连";
+    chip.style.left = ((a.x + 180 + b.x) / 2) + "px";
+    chip.style.top = ((a.y + 36 + b.y + 36) / 2) + "px";
+    chip.onclick = () => {
+      project.edges = project.edges.filter((item) => !(item.from === edge.from && item.to === edge.to));
+      rememberProject();
+      renderProject();
+    };
+    canvas.appendChild(chip);
   }
   for (const skill of project.skills) {
     const card = document.createElement("div");
     card.className = "card-node" + (selectedSkill === skill.id ? " on" : "");
+    card.dataset.skillId = skill.id;
     card.style.left = skill.x + "px";
     card.style.top = skill.y + "px";
-    card.innerHTML = `<strong>${skill.name}</strong><small>${(skill.triggers || []).join(" / ") || "还没写调用时机"}</small>`;
+    card.innerHTML = `<strong></strong><small></small><button type="button" class="card-edit">编辑</button><button type="button" class="link-handle" title="拖到另一张 Skill 上">●</button>`;
+    card.querySelector("strong").textContent = skill.name;
+    card.querySelector("small").textContent = (skill.triggers || []).join(" / ") || "还没写调用时机";
+    card.querySelector(".card-edit").onpointerdown = (event) => event.stopPropagation();
+    card.querySelector(".card-edit").onclick = (event) => {
+      event.stopPropagation();
+      openSkillEditor(skill.id);
+    };
+    const handle = card.querySelector(".link-handle");
+    handle.onpointerdown = (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+      handle.setPointerCapture(event.pointerId);
+      const up = (ev) => {
+        const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+        const target = hit && hit.closest("[data-skill-id]");
+        const to = target && target.dataset.skillId;
+        if (to && to !== skill.id && !project.edges.some((item) => item.from === skill.id && item.to === to)) {
+          project.edges.push({ from: skill.id, to: to, label: "" });
+          rememberProject();
+        }
+        renderProject();
+      };
+      handle.addEventListener("pointerup", up, { once: true });
+    };
     card.onpointerdown = (event) => {
+      if (event.target.closest(".card-edit, .link-handle")) return;
       selectedSkill = skill.id;
       const startX = event.clientX;
       const startY = event.clientY;
+      let px = startX;
+      let py = startY;
       const ox = skill.x;
       const oy = skill.y;
       card.setPointerCapture(event.pointerId);
       const move = (ev) => {
-        skill.x = Math.max(8, ox + ev.clientX - startX);
-        skill.y = Math.max(8, oy + ev.clientY - startY);
+        px = ev.clientX;
+        py = ev.clientY;
+        skill.x = Math.max(8, ox + px - startX);
+        skill.y = Math.max(8, oy + py - startY);
         card.style.left = skill.x + "px";
         card.style.top = skill.y + "px";
       };
       const up = () => {
         card.removeEventListener("pointermove", move);
+        const moved = Math.hypot(px - startX, py - startY) > 6;
+        if (moved) {
+          rememberProject();
+          renderProject();
+          return;
+        }
+        const now = Date.now();
+        const again = lastPick.id === skill.id && now - lastPick.at < 450;
+        lastPick = { id: skill.id, at: now };
+        selectedSkill = skill.id;
+        if (again) {
+          openSkillEditor(skill.id);
+          return;
+        }
         renderProject();
         showMini(skill);
       };
@@ -248,16 +362,193 @@ function renderProject() {
     canvas.appendChild(card);
   }
   lab$("proj-name").value = project.name;
+  let reachX = 720;
+  let reachY = 360;
+  for (const skill of project.skills) {
+    reachX = Math.max(reachX, (skill.x || 0) + 240);
+    reachY = Math.max(reachY, (skill.y || 0) + 140);
+  }
+  canvas.style.width = reachX + "px";
+  canvas.style.minHeight = reachY + "px";
+  renderSkillList();
+  renderSheet();
+  const current = project.skills.find((skill) => skill.id === selectedSkill);
+  if (current) showMini(current);
 }
 
+function miniLine(step) {
+  const text = (value) => String(value || "").replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]));
+  if (step.kind === "say") return "说「" + text(step.text) + "」";
+  if (step.kind === "wait") return "等待 " + text(step.seconds) + " 秒";
+  if (step.kind === "for") return "循环 " + text(step.times) + " 次<ul>" + (step.children || []).map((item) => "<li>" + miniLine(item) + "</li>").join("") + "</ul>";
+  if (step.kind === "if") return "判断<ul><li>成立：" + (step.then || []).map(miniLine).join("，") + "</li><li>否则：" + (step.else || []).map(miniLine).join("，") + "</li></ul>";
+  return text(step.label || step.id) + " " + text(step.amount || 1) + text(step.unit || "");
+}
 function showMini(skill) {
   const list = lab$("proj-mini");
   if (!list || !skill) return;
-  list.innerHTML = (skill.workflow || []).map((step) => {
-    if (step.kind === "say") return `<li>说「${step.text}」</li>`;
-    if (step.kind === "wait") return `<li>等待 ${step.seconds} 秒</li>`;
-    return `<li>${step.label || step.id} ${step.amount || 1}${step.unit || ""}</li>`;
-  }).join("") || "<li>这个 Skill 还没有积木</li>";
+  const rows = (skill.workflow || []).map((step) => "<li>" + miniLine(step) + "</li>").join("");
+  list.innerHTML = rows || "<li>这个 Skill 还没有积木</li>";
+}
+
+function parseTriggers(raw) {
+  return String(raw || "").split(/[、,，;；\s]+/).map((part) => part.trim()).filter(Boolean).slice(0, 12);
+}
+
+function renderSkillList() {
+  const host = lab$("proj-skill-list");
+  if (!host || !project) return;
+  host.innerHTML = "";
+  const title = document.createElement("div");
+  title.className = "hint";
+  title.textContent = "Skill " + project.skills.length + " · 点一下选中，双击进入";
+  host.appendChild(title);
+  for (const skill of project.skills) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "proj-item" + (selectedSkill === skill.id ? " on" : "");
+    button.textContent = skill.name + " · " + (skill.workflow || []).length + " 块";
+    button.onclick = () => {
+      const now = Date.now();
+      const again = lastPick.id === skill.id && now - lastPick.at < 450;
+      lastPick = { id: skill.id, at: now };
+      selectedSkill = skill.id;
+      if (again) {
+        openSkillEditor(skill.id);
+        return;
+      }
+      renderProject();
+      showMini(skill);
+    };
+    host.appendChild(button);
+  }
+}
+
+function renderSheet() {
+  const host = lab$("proj-sheet");
+  if (!host || !project) return;
+  const skill = project.skills.find((item) => item.id === selectedSkill);
+  if (!skill) {
+    host.innerHTML = "";
+    sheetKey = "";
+    return;
+  }
+  if (sheetKey === skill.id) return;
+  sheetKey = skill.id;
+  host.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "sheet-row";
+  const heading = document.createElement("strong");
+  heading.textContent = "说明书";
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.textContent = "编辑内部流程";
+  edit.onclick = () => openSkillEditor(skill.id);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "ghost";
+  remove.textContent = "删除";
+  remove.onclick = () => removeSkill(skill.id);
+  head.append(heading, edit, remove);
+  const name = document.createElement("input");
+  name.value = skill.name || "";
+  name.maxLength = 30;
+  name.placeholder = "名字";
+  name.oninput = () => {
+    skill.name = name.value.slice(0, 30);
+    const card = document.querySelector(`[data-skill-id="${skill.id}"] strong`);
+    if (card) card.textContent = skill.name;
+    rememberProject();
+  };
+  const triggers = document.createElement("input");
+  triggers.value = (skill.triggers || []).join("、");
+  triggers.placeholder = "访客说什么时用它，用顿号隔开";
+  triggers.oninput = () => {
+    skill.triggers = parseTriggers(triggers.value);
+    const small = document.querySelector(`[data-skill-id="${skill.id}"] small`);
+    if (small) small.textContent = skill.triggers.join(" / ") || "还没写调用时机";
+    rememberProject();
+  };
+  const ai = document.createElement("label");
+  ai.className = "check";
+  const aiBox = document.createElement("input");
+  aiBox.type = "checkbox";
+  aiBox.checked = !!skill.aiReply;
+  ai.append(aiBox, document.createTextNode(" AI 照资料回答"));
+  const end = document.createElement("label");
+  end.className = "check";
+  const endBox = document.createElement("input");
+  endBox.type = "checkbox";
+  endBox.checked = skill.role === "end";
+  end.append(endBox, document.createTextNode(" 这是道别"));
+  const materials = document.createElement("textarea");
+  materials.rows = 3;
+  materials.placeholder = "资料。勾上「AI 照资料回答」后，问答会带着这段内容。";
+  materials.value = skill.materials || "";
+  materials.oninput = () => { skill.materials = materials.value.slice(0, 2000); rememberProject(); };
+  const syncExtra = () => {
+    skill.aiReply = aiBox.checked;
+    skill.role = endBox.checked ? "end" : "normal";
+    materials.classList.toggle("hidden", !aiBox.checked);
+    rememberProject();
+  };
+  aiBox.onchange = syncExtra;
+  endBox.onchange = syncExtra;
+  materials.classList.toggle("hidden", !skill.aiReply);
+  host.append(head, name, triggers, ai, end, materials);
+}
+
+function openSkillEditor(id) {
+  const skill = project.skills.find((item) => item.id === id);
+  if (!skill || !window.R1Flow || !window.R1Blocks) return;
+  selectedSkill = id;
+  if (!editingProject) {
+    flowBackup = window.R1Flow.capture();
+    editingProject = true;
+  }
+  window.R1Flow.load({ title: skill.name, workflow: skill.workflow || [] });
+  window.R1Flow.setProjectEdit(skill.name);
+  window.R1Blocks.show("flow");
+}
+
+function closeSkillEditor() {
+  if (!editingProject) return;
+  const skill = project.skills.find((item) => item.id === selectedSkill);
+  if (skill && window.R1Flow) {
+    const snap = window.R1Flow.capture();
+    skill.name = (snap.title || skill.name).slice(0, 30);
+    skill.workflow = snap.workflow;
+    rememberProject();
+  }
+  editingProject = false;
+  sheetKey = "";
+  if (window.R1Flow) {
+    window.R1Flow.setProjectEdit("");
+    if (flowBackup) window.R1Flow.load({ title: flowBackup.title, workflow: flowBackup.workflow, trigger: flowBackup.trigger });
+  }
+  flowBackup = null;
+  if (window.R1Blocks) window.R1Blocks.show("project");
+  renderProject();
+  const current = project.skills.find((item) => item.id === selectedSkill);
+  if (current) showMini(current);
+}
+
+async function removeSkill(id) {
+  const skill = project.skills.find((item) => item.id === id);
+  if (!skill) return;
+  const go = await confirmChoice({
+    title: "删除这个 Skill",
+    body: `删除「${skill.name}」，连到它的箭头一并去掉。`,
+    yes: "删除",
+    no: "取消",
+  });
+  if (!go) return;
+  project.skills = project.skills.filter((item) => item.id !== id);
+  project.edges = (project.edges || []).filter((edge) => edge.from !== id && edge.to !== id);
+  if (selectedSkill === id) selectedSkill = project.skills[0] ? project.skills[0].id : null;
+  sheetKey = "";
+  rememberProject();
+  renderProject();
 }
 
 function routeLocally(text) {
@@ -280,7 +571,15 @@ if (lab$("proj-canvas")) {
   }
   fillProjectList();
   renderProject();
-  lab$("proj-new").onclick = () => { project = blankProject(); selectedSkill = null; rememberProject(); renderProject(); };
+  if (lab$("proj-goal")) {
+    lab$("proj-goal").value = project.goal || "";
+    lab$("proj-goal").oninput = () => { project.goal = lab$("proj-goal").value; rememberProject(); };
+  }
+  if (lab$("proj-rules")) {
+    lab$("proj-rules").value = project.rules || "";
+    lab$("proj-rules").oninput = () => { project.rules = lab$("proj-rules").value; rememberProject(); };
+  }
+  lab$("proj-new").onclick = () => { project = blankProject(); selectedSkill = null; projectLive = false; rememberProject(); renderProject(); };
   lab$("proj-save").onclick = () => { project.name = lab$("proj-name").value || project.name; rememberProject(); lab$("proj-ai-note").textContent = "已保存在这台电脑的浏览器里。"; };
   lab$("proj-open").onchange = () => {
     const found = loadStore()[lab$("proj-open").value];
@@ -294,13 +593,10 @@ if (lab$("proj-canvas")) {
     link.download = `${project.name}.json`;
     link.click();
   };
-  lab$("proj-import").onchange = async (event) => {
+  lab$("proj-import").onchange = (event) => {
     const file = event.target.files && event.target.files[0];
     event.target.value = "";
-    if (!file) return;
-    project = JSON.parse(await file.text());
-    rememberProject();
-    renderProject();
+    if (file && window.R1Preview) window.R1Preview.open(file, "project");
   };
   lab$("proj-add").onclick = () => {
     const index = project.skills.length;
@@ -347,12 +643,61 @@ if (lab$("proj-canvas")) {
       for (let i = 1; i < project.skills.length; i += 1) project.edges.push({ from: project.skills[i - 1].id, to: project.skills[i].id, label: "然后" });
       rememberProject();
       renderProject();
-      note.textContent = "已按大模型的结果改了项目。请再看一遍积木，确认后才发给机器人。";
+      note.textContent = "已按大模型的结果改了项目。请再看一遍积木，再点「运行这个 Skill」或「运行项目」。";
     } catch (error) {
       note.textContent = "没能读懂大模型的 JSON。";
     }
   };
-  lab$("proj-send").onclick = async () => {
+function projectRunOrder() {
+  const skills = project.skills || [];
+  const byId = Object.fromEntries(skills.map((skill) => [skill.id, skill]));
+  const incoming = Object.fromEntries(skills.map((skill) => [skill.id, 0]));
+  const next = Object.fromEntries(skills.map((skill) => [skill.id, []]));
+  for (const edge of project.edges || []) {
+    if (!byId[edge.from] || !byId[edge.to] || edge.from === edge.to) continue;
+    next[edge.from].push(edge.to);
+    incoming[edge.to] += 1;
+  }
+  const queue = skills.filter((skill) => incoming[skill.id] === 0).map((skill) => skill.id);
+  if (!queue.length && skills.length) queue.push(skills[0].id);
+  const seen = new Set();
+  const order = [];
+  while (queue.length) {
+    const id = queue.shift();
+    if (!byId[id] || seen.has(id)) continue;
+    seen.add(id);
+    order.push(byId[id]);
+    for (const to of next[id] || []) {
+      incoming[to] -= 1;
+      if (incoming[to] <= 0) queue.push(to);
+    }
+  }
+  for (const skill of skills) {
+    if (!seen.has(skill.id)) order.push(skill);
+  }
+  return order;
+}
+
+function skillBusyNote(log) {
+  const line = "上一条还在运行。这次点击已忽略，不会再排队。";
+  if (log) log.innerHTML += `<p>${line}</p>`;
+  const status = lab$("proj-status");
+  if (status) status.textContent = line;
+}
+
+async function runSkillNow(skill, log, lead) {
+  if (log) log.innerHTML += `<p>${lead}</p>`;
+  const status = lab$("proj-status");
+  if (status) status.textContent = lead;
+  await armSkills();
+  const data = await labApi("/api/skill/run", { workflow: skill.workflow });
+  const done = `「${skill.name}」${data.error || data.reply || "已运行完。"}`;
+  if (log) log.innerHTML += `<p>${done}</p>`;
+  if (status) status.textContent = done;
+  return data;
+}
+
+lab$("proj-send").onclick = async () => {
     const text = (lab$("proj-utter").value || "").trim();
     if (!text) return;
     const log = lab$("proj-log");
@@ -385,11 +730,85 @@ if (lab$("proj-canvas")) {
     renderProject();
     showMini(skill);
     log.innerHTML += `<p><strong>${how}选了「${skill.name}」</strong></p>`;
-    lab$("proj-play").onclick = async () => {
-      await armSkills();
-      const data = await labApi("/api/skill/run", { workflow: skill.workflow });
-      log.innerHTML += `<p>${data.error || data.reply || "已发给机器人"}</p>`;
-    };
+    if (!projectLive) return;
+    if (!window.R1SkillRun.hold()) {
+      skillBusyNote(log);
+      return;
+    }
+    try {
+      await runSkillNow(skill, log, `运行项目：正在运行这个 Skill「${skill.name}」。`);
+    } finally {
+      window.R1SkillRun.release();
+    }
+  };
+  lab$("proj-play").onclick = async () => {
+    const skill = project.skills.find((item) => item.id === selectedSkill);
+    const log = lab$("proj-log");
+    if (!skill) {
+      if (log) log.innerHTML += "<p>先点一张 Skill 卡片，再运行这个 Skill。</p>";
+      return;
+    }
+    if (!window.R1SkillRun.hold()) {
+      skillBusyNote(log);
+      return;
+    }
+    try {
+      const go = await confirmChoice({
+        title: "运行这个 Skill",
+        body: `运行这个 Skill「${skill.name}」。`,
+        yes: "运行这个 Skill",
+        no: "取消",
+      });
+      if (!go) return;
+      await runSkillNow(skill, log, `正在运行这个 Skill「${skill.name}」。`);
+    } finally {
+      window.R1SkillRun.release();
+    }
+  };
+  lab$("proj-run").onclick = async () => {
+    const log = lab$("proj-log");
+    const order = projectRunOrder();
+    const name = (lab$("proj-name").value || project.name || "这个项目").trim();
+    if (!order.length) {
+      if (log) log.innerHTML += "<p>这个项目还没有 Skill。</p>";
+      return;
+    }
+    if (!window.R1SkillRun.hold()) {
+      skillBusyNote(log);
+      return;
+    }
+    try {
+      const chain = order.map((skill) => skill.name).join(" → ");
+      const go = await confirmChoice({
+        title: "运行项目",
+        body: `运行项目「${name}」。按箭头依次运行：${chain}。`,
+        yes: "运行项目",
+        no: "取消",
+      });
+      if (!go) return;
+      projectLive = true;
+      const status = lab$("proj-status");
+      if (status) status.textContent = `运行项目「${name}」：${chain}`;
+      for (let index = 0; index < order.length; index += 1) {
+        const skill = order[index];
+        selectedSkill = skill.id;
+        renderProject();
+        showMini(skill);
+        if (!skill.workflow || !skill.workflow.length) {
+          if (log) log.innerHTML += `<p>「${skill.name}」没有积木，跳过。</p>`;
+          continue;
+        }
+        const data = await runSkillNow(skill, log, `运行项目「${name}」（${index + 1}/${order.length}）：「${skill.name}」。`);
+        if (data.error) {
+          if (status) status.textContent = `停在「${skill.name}」：${data.error}`;
+          return;
+        }
+      }
+      if (status) status.textContent = `运行项目「${name}」已走完：${chain}`;
+      if (log) log.innerHTML += `<p>运行项目「${name}」已走完。</p>`;
+    } finally {
+      window.R1SkillRun.release();
+    }
   };
 }
 
@@ -517,12 +936,32 @@ function renderLlmTools() {
 function skillMarkdown() {
   return ["---", `name: ${llmDoc.name}`, `description: ${llmDoc.description}`, `allowed-tools: ${llmDoc.tools.join(", ")}`, "---", "", llmDoc.body.trim(), ""].join("\n");
 }
+function renderLlmHints() {
+  const box = lab$("llm-hints");
+  if (!box) return;
+  const body = llmDoc.body || "";
+  const hints = [
+    [/^[a-z][a-z0-9-]{1,30}$/.test(llmDoc.name), "name 用英文小写和短横线，例如 welcome-guest"],
+    [llmDoc.description.trim().length >= 10, "description 写清什么时候用这个技能"],
+    [llmDoc.tools.length > 0, "至少选一个工具"],
+    [/(\d+\.|步骤|先|然后|再)/.test(body), "正文写出步骤：先做什么、再做什么"],
+    [/(不要|别|禁止|停|不能)/.test(body), "正文写出不要做什么、什么时候停下"],
+  ];
+  box.innerHTML = hints.map(([ok, text]) => `<li>${ok ? "✓" : "·"} ${text}</li>`).join("");
+}
 if (lab$("llm-tools")) {
   renderLlmTools();
   lab$("llm-name").value = llmDoc.name;
   lab$("llm-desc").value = llmDoc.description;
   lab$("llm-body").value = llmDoc.body;
-  lab$("llm-step-3").onclick = () => lab$("llm-pane-3").classList.remove("hidden");
+  lab$("llm-step-3").onclick = () => {
+    llmDoc.name = lab$("llm-name").value.trim() || llmDoc.name;
+    llmDoc.description = lab$("llm-desc").value.trim();
+    llmDoc.body = lab$("llm-body").value;
+    renderLlmHints();
+    lab$("llm-pane-3").classList.remove("hidden");
+  };
+  renderLlmHints();
   const sit = lab$("llm-situations");
   sit.innerHTML = "";
   for (const text of SITUATIONS) {
@@ -534,9 +973,10 @@ if (lab$("llm-tools")) {
       llmDoc.name = lab$("llm-name").value.trim() || llmDoc.name;
       llmDoc.description = lab$("llm-desc").value.trim();
       llmDoc.body = lab$("llm-body").value;
+      renderLlmHints();
       lab$("llm-raw").textContent = "正在问大模型…";
       const data = await labApi("/api/llm/ask", {
-        system: "你控制一台宇树 R1。先看 description 判断该不该用这个技能。不该用只回一行 SKIP: 原因。该用就一行一个 CALL: 工具名(参数=值)。只用允许的工具。",
+        system: "你控制一台宇树 R1。先看 description 判断该不该用这个技能。不该用只回一行 SKIP: 原因。该用就一行一个 CALL: 工具名(参数=值)。只用 allowed-tools 里的工具。",
         question: skillMarkdown() + "\n现在的情况：" + text,
       });
       lab$("llm-raw").textContent = data.ok ? data.answer : (data.error || "没有回应");
@@ -577,9 +1017,17 @@ if (lab$("llm-tools")) {
       steps.push({ kind: "action", source: "builtin", id: name, amount: n || 1, unit: meta[2], label: meta[1] });
     }
     if (!steps.length) { lab$("llm-raw").textContent += "\n没有可执行的 CALL。"; return; }
-    await armSkills();
-    const data = await labApi("/api/skill/run", { workflow: steps });
-    lab$("llm-raw").textContent += "\n" + (data.error || data.reply || "已发给机器人");
+    if (!window.R1SkillRun.hold()) {
+      lab$("llm-raw").textContent += "\n上一条还在运行。这次点击已忽略，不会再排队。";
+      return;
+    }
+    try {
+      await armSkills();
+      const data = await labApi("/api/skill/run", { workflow: steps });
+      lab$("llm-raw").textContent += "\n" + (data.error || data.reply || "已运行完。");
+    } finally {
+      window.R1SkillRun.release();
+    }
   };
 }
 
@@ -595,6 +1043,43 @@ if (lab$("stereo-port")) {
   apply();
 }
 
+window.R1Project = {
+  isEditing() { return editingProject; },
+  closeEditor() { closeSkillEditor(); },
+};
+window.R1Lab = {
+  showProject(data) {
+    project = data;
+    projectLive = false;
+    if (!Array.isArray(project.skills)) project.skills = [];
+    if (!Array.isArray(project.edges)) project.edges = [];
+    const name = lab$("proj-name");
+    if (name) name.value = project.name || "";
+    const goal = lab$("proj-goal");
+    const rules = lab$("proj-rules");
+    if (goal) goal.value = project.goal || "";
+    if (rules) rules.value = project.rules || "";
+    sheetKey = "";
+    rememberProject();
+    renderProject();
+  },
+  setPython(text) {
+    setPyValue(text || "");
+  },
+  showSkillMd(data) {
+    llmDoc.name = data.title || llmDoc.name;
+    llmDoc.description = data.description || "";
+    llmDoc.body = data.markdown || "";
+    const known = new Set([...LAB_ACTIONS.map((item) => item[0]), "say", "wait"]);
+    if (Array.isArray(data.tools) && data.tools.length) llmDoc.tools = data.tools.filter((id) => known.has(id));
+    lab$("llm-name").value = llmDoc.name;
+    lab$("llm-desc").value = llmDoc.description;
+    lab$("llm-body").value = llmDoc.body;
+    renderLlmTools();
+    lab$("llm-pane-2").classList.remove("hidden");
+    lab$("llm-pane-3").classList.add("hidden");
+  },
+};
 try {
   renderPalette();
   renderLabSteps();

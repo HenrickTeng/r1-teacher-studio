@@ -19,7 +19,7 @@ PORT = int(os.environ.get("R1_STEREO_PORT", "8766"))
 
 PAGE = """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8"/>
-<title>R1 左右眼试看</title>
+<title>R1 双目立体视觉</title>
 <style>
 body { font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; background:#f0f4ff; color:#0f172a; margin:0; }
 header, .tools { padding:12px 16px; }
@@ -36,7 +36,7 @@ button:disabled { opacity:0.45; }
 </style></head>
 <body>
 <header>
-  <strong>左右眼试看</strong>
+  <strong>双目立体视觉</strong>
   <small id="status">连接中…</small>
   <p><small>深度图已裁掉左侧搜不到的边，只留能匹配的区域。机架仍只影响你涂过的四个角。</small></p>
 </header>
@@ -452,7 +452,7 @@ def main() -> None:
     if not PASSWORD:
         raise SystemExit("请设置 R1_ORIN_PASSWORD 后再看左右眼")
     EYES.start()
-    print("左右眼试看 http://127.0.0.1:%d  （教师控制台仍是 8765，这页不改它）" % PORT, flush=True)
+    print("双目立体视觉 http://127.0.0.1:%d  （教师控制台仍是 8765，这页不改它）" % PORT, flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 

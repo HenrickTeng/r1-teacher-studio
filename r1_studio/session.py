@@ -1573,7 +1573,14 @@ class StudioSession:
             note = "这个包带触发器，真机不会等待视觉或语音，会直接从第一块积木开始。" + note
         self.last_error = ""
         self.last_reply = f"已导入技能「{title}」。{note}"
-        return {**self.state(), "ok": True, "title": title, "workflow": loaded["workflow"]}
+        return {
+            **self.state(),
+            "ok": True,
+            "title": title,
+            "description": loaded["description"],
+            "workflow": loaded["workflow"],
+            "trigger": loaded["trigger"],
+        }
 
 
     def llm_ask(self, question: str, system: str = "") -> dict:

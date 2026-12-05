@@ -139,6 +139,23 @@ class StudioHandler(BaseHTTPRequestHandler):
                 except Exception:
                     return self._json(400, {"ok": False, "error": "技能包内容无法读取。"})
                 return self._json(200, self.session.import_skill_pack(raw))
+            if path == "/api/import/preview":
+                import base64
+
+                from .preview_import import inspect_file
+                from .skillpack import SkillError
+
+                try:
+                    raw = base64.b64decode(str(payload.get("base64") or ""), validate=True)
+                    preview = inspect_file(raw, str(payload.get("filename") or ""))
+                    if preview.get("kind") == "skillpack" and raw.startswith(b"PK"):
+                        saved = self.session.import_skill_pack(raw)
+                        preview["reply"] = saved.get("reply") or ""
+                    return self._json(200, preview)
+                except SkillError as error:
+                    return self._json(200, {"ok": False, "error": str(error)})
+                except Exception:
+                    return self._json(200, {"ok": False, "error": "这个文件读不出来。"})
             if path == "/api/python/run":
                 return self._json(200, self.session.run_python(str(payload.get("source") or "")))
             if path == "/api/llm/ask":
@@ -153,7 +170,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
-        if length > 2_000_000:
+        if length > 8_000_000:
             return {}
         raw = self.rfile.read(length)
         try:

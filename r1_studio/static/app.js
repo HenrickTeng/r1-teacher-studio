@@ -16,11 +16,11 @@ const FEATURE_NAMES = {
   teleop: "键盘遥控",
   gesture: "手势操作",
   vision: "校园识别",
-  blocks: "流程图",
-  skilllab: "技能封装",
+  blocks: "积木流程",
+  skilllab: "Skill 项目",
   python: "Python",
   llmskill: "大模型技能",
-  stereo: "左右眼",
+  stereo: "双目立体视觉",
   agent: "语音问答",
   greet: "近距迎宾",
   imitate: "动作模仿",
@@ -39,27 +39,16 @@ const ACTIVITY_NAMES = {
   imitate: "动作模仿",
 };
 
-const SKILL_BUILTINS = [
-  ["walk_forward", "前进", "步"],
-  ["walk_back", "后退", "步"],
-  ["turn_left", "左转", "度"],
-  ["turn_right", "右转", "度"],
-  ["stand", "站立", "秒"],
-  ["wave", "招手", "次"],
-  ["raise_hand", "举手", "次"],
-  ["salute", "抱拳", "次"],
-  ["nod", "点头", "次"],
-  ["shake_head", "摇头", "次"],
-  ["stretch", "伸懒腰", "次"],
-  ["toss", "抛手", "次"],
-];
+const SKILL_BUILTINS = (window.R1_BLOCKS || []).map((block) => [block.id, block.label, block.unit]);
 
 const motionDraft = { id: "", name: "", frames: [], lastCapture: 0 };
 const skillSteps = [];
-const PYTHON_SAMPLE = `# robot.stand()
-robot.wave(times=2)
-robot.move(vx=0.2, seconds=1)
-robot.turn(degrees=90)
+const PYTHON_SAMPLE = `# 和平台一样：循环会先展开成一条条 robot 指令
+robot.stand()
+for guest in range(2):
+    robot.wave(times=1)
+    robot.say("你好")
+    robot.wait(seconds=0.5)
 robot.nod(times=1)
 robot.stop()`;
 
@@ -75,6 +64,36 @@ const SAFETY =
   "已经发给机器人的指令无法从网页撤回。软急停只停后续下发；正在走的步态请立刻按遥控器急停。";
 
 const $ = (id) => document.getElementById(id);
+
+window.R1SkillRun = {
+  busy: false,
+  hold() {
+    if (this.busy) return false;
+    this.busy = true;
+    this.paint(true);
+    return true;
+  },
+  release() {
+    this.busy = false;
+    this.paint(false);
+  },
+  paint(disabled) {
+    ["proj-play", "proj-run", "proj-send", "flow-run", "lab-skill-run", "llm-run"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = disabled;
+    });
+  },
+};
+
+function syncStageViews() {
+  document.querySelectorAll(".stage-view").forEach((img) => {
+    const panel = img.closest(".panel");
+    const buried = img.closest(".hidden");
+    const on = panel && !panel.classList.contains("hidden") && !buried;
+    if (on && !img.getAttribute("src")) img.src = "/video.mjpg";
+    if (!on) img.removeAttribute("src");
+  });
+}
 
 async function api(path, body) {
   const res = await fetch(path, {
@@ -225,6 +244,7 @@ function toolboxItems(catalog, groups) {
 
 function renderToolbox(catalog, groups) {
   const box = $("toolbox");
+  if (!box) return;
   box.innerHTML = "<strong>方块箱</strong><p class=\"hint\">点彩色方块加入程序；点「看」只预览命令，不会动机器人。</p>";
   for (const item of toolboxItems(catalog, groups)) {
     const row = document.createElement("div");
@@ -255,6 +275,7 @@ function renderToolbox(catalog, groups) {
 
 function renderStack() {
   const stack = $("stack");
+  if (!stack) return;
   stack.innerHTML = "";
   state.stack.forEach((block, index) => {
     const li = document.createElement("li");
@@ -291,6 +312,7 @@ function programPayload() {
 
 function renderGroups(groups) {
   const box = $("my-groups");
+  if (!box) return;
   box.innerHTML = "";
   for (const [name, steps] of Object.entries(groups || {})) {
     const row = document.createElement("p");
@@ -445,12 +467,7 @@ function showTab(name) {
   if ($("speed-line")) $("speed-line").classList.toggle("hidden", name === "gesture");
   if ($("campus-api")) $("campus-api").classList.toggle("hidden", name !== "vision");
   document.body.classList.toggle("tab-wide", ["blocks", "skilllab", "python", "llmskill", "stereo"].includes(name));
-  document.querySelectorAll(".stage-view").forEach((img) => {
-    const panel = img.closest(".panel");
-    const on = panel && !panel.classList.contains("hidden");
-    if (on && !img.getAttribute("src")) img.src = "/video.mjpg";
-    if (!on) img.removeAttribute("src");
-  });
+  syncStageViews();
 }
 
 function sleep(ms) {
@@ -575,11 +592,29 @@ async function stopFeature() {
   }
 }
 
+const STEREO_APP = "宇树 Unitree Explore App 的「设置 → 运维服务 → 服务状态」";
+
+async function confirmStereoSwitch(name) {
+  const from = state.tab;
+  if (from === name || (from !== "stereo" && name !== "stereo")) return true;
+  const entering = name === "stereo";
+  return confirmChoice({
+    title: entering ? "切换到双目立体视觉" : "离开双目立体视觉",
+    body: entering
+      ? `请先打开${STEREO_APP}。关掉 video_hub，打开 Stereo patch PC1。两个不要同时开。改好后点确认再切换。`
+      : `请先回到${STEREO_APP}。关掉 Stereo patch PC1，重新打开 video_hub。教师台的机载画面要等 video_hub 开回来才有。改好后点确认再切换。`,
+    yes: "已经改好，切换",
+    no: "取消",
+  });
+}
+
 async function requestTab(name) {
   if (state.switching) return;
-  if (state.armed && state.armed !== name) {
-    state.switching = true;
-    try {
+  if (state.tab === name) return;
+  state.switching = true;
+  try {
+    if (!(await confirmStereoSwitch(name))) return;
+    if (state.armed && state.armed !== name) {
       const from = FEATURE_NAMES[state.armed];
       await stopSending();
       const go = await confirmChoice({
@@ -588,13 +623,12 @@ async function requestTab(name) {
         yes: "关闭并切换过去",
         no: "留在当前页（需重新点开始）",
       });
-      if (go) showTab(name);
-    } finally {
-      state.switching = false;
+      if (!go) return;
     }
-    return;
+    showTab(name);
+  } finally {
+    state.switching = false;
   }
-  showTab(name);
 }
 
 async function requestCamera(source) {
@@ -670,8 +704,8 @@ $("start-gesture").onclick = () => startFeature("gesture");
 $("stop-gesture").onclick = () => stopFeature();
 $("start-vision").onclick = () => startFeature("vision");
 $("stop-vision").onclick = () => stopFeature();
-$("start-blocks").onclick = () => startFeature("blocks");
-$("stop-blocks").onclick = () => stopFeature();
+if ($("start-blocks")) $("start-blocks").onclick = () => startFeature("blocks");
+if ($("stop-blocks")) $("stop-blocks").onclick = () => stopFeature();
 $("start-agent").onclick = () => startFeature("agent");
 $("stop-agent").onclick = () => stopFeature();
 $("start-greet").onclick = () => startFeature("greet");
@@ -685,6 +719,7 @@ function renderMotionLibrary(items) {
   const current = box.value;
   box.innerHTML = (items || []).map((item) => `<option value="${item.id}">${item.name}（${item.frames} 帧）</option>`).join("");
   if (current) box.value = current;
+  if (window.R1Flow) window.R1Flow.setMotions(items);
   const action = $("skill-action");
   if (!action || action.dataset.ready === "1" && action.dataset.motions === JSON.stringify(items)) return;
   const selected = action.value;
@@ -700,8 +735,12 @@ function renderMotionDraft() {
   const list = $("motion-frames");
   if (!list) return;
   list.innerHTML = motionDraft.frames.map((frame, index) => {
-    const gap = index ? `<input data-gap="${index}" type="number" min="0.05" max="3600" step="0.05" value="${frame.interval}" /> 秒` : "起始";
-    return `<li>#${index + 1} ${gap} <button type="button" data-drop-frame="${index}" class="ghost">删除</button></li>`;
+    const gap = index ? `<input data-gap="${index}" type="number" min="0.05" max="3600" step="0.05" value="${frame.interval}" /> 秒后到达` : "起始姿势";
+    return `<li>#${index + 1} ${gap}
+      <button type="button" data-move-up="${index}" class="ghost">上移</button>
+      <button type="button" data-move-down="${index}" class="ghost">下移</button>
+      <button type="button" data-dup-frame="${index}" class="ghost">复制这一帧</button>
+      <button type="button" data-drop-frame="${index}" class="ghost">删除</button></li>`;
   }).join("");
   $("motion-status").textContent = motionDraft.frames.length
     ? `${motionDraft.frames.length} 帧${motionDraft.id ? " · 已关联保存的动作组" : " · 未保存"}`
@@ -791,11 +830,45 @@ $("delete-motion").onclick = async () => {
 };
 
 $("motion-frames").onclick = (event) => {
-  const index = event.target && event.target.dataset && event.target.dataset.dropFrame;
-  if (index === undefined) return;
-  motionDraft.frames.splice(Number(index), 1);
-  if (motionDraft.frames[0]) motionDraft.frames[0].interval = 0;
-  renderMotionDraft();
+  const data = event.target && event.target.dataset;
+  if (!data) return;
+  const swapEnds = () => {
+    if (motionDraft.frames[0]) motionDraft.frames[0].interval = 0;
+  };
+  if (data.dropFrame !== undefined) {
+    motionDraft.frames.splice(Number(data.dropFrame), 1);
+    swapEnds();
+    renderMotionDraft();
+    return;
+  }
+  if (data.moveUp !== undefined) {
+    const index = Number(data.moveUp);
+    if (index > 0) {
+      const [frame] = motionDraft.frames.splice(index, 1);
+      motionDraft.frames.splice(index - 1, 0, frame);
+      swapEnds();
+      renderMotionDraft();
+    }
+    return;
+  }
+  if (data.moveDown !== undefined) {
+    const index = Number(data.moveDown);
+    if (index < motionDraft.frames.length - 1) {
+      const [frame] = motionDraft.frames.splice(index, 1);
+      motionDraft.frames.splice(index + 1, 0, frame);
+      swapEnds();
+      renderMotionDraft();
+    }
+    return;
+  }
+  if (data.dupFrame !== undefined) {
+    const index = Number(data.dupFrame);
+    const copy = JSON.parse(JSON.stringify(motionDraft.frames[index]));
+    copy.interval = index === motionDraft.frames.length - 1 ? 0.6 : copy.interval || 0.6;
+    motionDraft.frames.splice(index + 1, 0, copy);
+    swapEnds();
+    renderMotionDraft();
+  }
 };
 $("motion-frames").onchange = (event) => {
   const index = event.target && event.target.dataset && event.target.dataset.gap;
@@ -920,29 +993,29 @@ if ($("save-campus")) {
     }));
   };
 }
-$("run-prog").onclick = async () => {
+if ($("run-prog")) $("run-prog").onclick = async () => {
   if (state.armed !== "blocks") {
     await confirmChoice({ title: "请先开始图形化", body: "点「开始图形化」后再运行程序。", yes: "知道了" });
     return;
   }
   paintState(await api("/api/program/run", programPayload()));
 };
-$("check-prog").onclick = async () => {
+if ($("check-prog")) $("check-prog").onclick = async () => {
   const data = await api("/api/program/validate", programPayload());
   $("error").textContent = data.ok ? "检查通过：" + (data.titles || []).join(" → ") : data.error;
 };
-$("inspect-prog").onclick = () => inspectBlocks();
+if ($("inspect-prog")) $("inspect-prog").onclick = () => inspectBlocks();
 if ($("inspect-close")) {
   $("inspect-close").onclick = () => $("inspect-mask").classList.add("hidden");
 }
-$("save-prog").onclick = () => {
+if ($("save-prog")) $("save-prog").onclick = () => {
   const blob = new Blob([JSON.stringify(programPayload(), null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = ($("prog-name").value || "program") + ".r1prog.json";
   a.click();
 };
-$("load-prog").onchange = async (event) => {
+if ($("load-prog")) $("load-prog").onchange = async (event) => {
   const file = event.target.files[0];
   if (!file) return;
   const payload = JSON.parse(await file.text());
@@ -951,7 +1024,7 @@ $("load-prog").onchange = async (event) => {
   state.stack = (payload.blocks || []).map((block) => ({ ...block, title: block.name || block.type }));
   renderStack();
 };
-$("save-group").onclick = async () => {
+if ($("save-group")) $("save-group").onclick = async () => {
   const steps = state.stack
     .filter((block) => block.name && ["action", "move", "turn"].includes(block.type))
     .map((block) => block.name);

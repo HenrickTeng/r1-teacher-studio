@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>R1 教师课堂控制台</title>
-  <link rel="stylesheet" href="/static/app.css" />
+  <link rel="stylesheet" href="/static/app.css?v=12" />
 </head>
 <body>
   <header class="top">
@@ -20,11 +20,11 @@
       <button data-tab="classroom">学生控制</button>
       <button data-tab="gesture">手势操作</button>
       <button data-tab="vision">校园识别</button>
-      <button data-tab="blocks">流程图</button>
-      <button data-tab="skilllab">技能封装</button>
+      <button data-tab="blocks">积木技能</button>
       <button data-tab="python">Python</button>
       <button data-tab="llmskill">大模型技能</button>
-      <button data-tab="stereo">左右眼</button>
+      <button data-tab="skilllab">编排服务</button>
+      <button data-tab="stereo">双目立体视觉</button>
       <button data-tab="agent">语音问答</button>
       <button data-tab="greet">近距迎宾</button>
       <button data-tab="imitate">动作模仿</button>
@@ -172,8 +172,9 @@
           <button type="button" id="stop-skills" class="ghost">结束技能</button>
         </p>
         <h3>关键帧与动作组</h3>
+        <p class="hint">先开「动作模仿」，再点「记录关键帧」。每一帧是当时双臂 10 个关节。用上移、下移和帧间秒数把几帧编成一个动作，例如举手后停住再放下。保存后会出现在积木流程和 Skill 项目的「我录的」里，用法和「举手」一样。已保存的动作组不会因为换页面被清掉。</p>
         <div class="toolbar">
-          <input id="motion-name" placeholder="动作组名称" maxlength="40" />
+          <input id="motion-name" placeholder="动作组名称，例如：举手停留" maxlength="40" />
           <button type="button" id="capture-frame">记录关键帧</button>
           <button type="button" id="save-motion">保存动作组</button>
           <button type="button" id="play-motion" class="ghost">回放</button>
@@ -251,40 +252,102 @@
       </div>
     </div>
 
-    <section id="panel-blocks" class="panel hidden">
-      <h2>流程图编程</h2>
-      <p class="hint">从左边点方块，按箭头排成一条流程。先点「开始图形化」再运行，才会发给 R1。点「看」只预览命令，机器人不会动。</p>
-      <p>
-        <button type="button" id="start-blocks">开始图形化</button>
-        <button type="button" id="stop-blocks" class="ghost">结束图形化</button>
-      </p>
-      <div class="blocks-layout">
-        <aside id="toolbox"></aside>
-        <div class="workspace">
-          <div class="toolbar">
-            <input id="prog-name" value="我的第一个程序" />
-            <input id="prog-author" value="同学" />
-            <button id="run-prog">运行</button>
-            <button id="check-prog" class="ghost">检查</button>
-            <button id="inspect-prog" class="ghost">看整段命令</button>
-            <button id="save-prog" class="ghost">下载文件</button>
-            <label class="ghost file">打开<input id="load-prog" type="file" accept=".json,.r1prog.json" /></label>
+    <section id="panel-blocks" class="panel hidden wide">
+      <div class="blocks-switch" role="tablist">
+        <button type="button" data-blocks-view="flow" class="active">用积木拼 Skill</button>
+        <button type="button" data-blocks-view="project">Skill 项目</button>
+      </div>
+      <div id="blocks-flow">
+        <p class="hint">一个技能的积木流程。导入技能包 zip 后按原来的循环、判断和动作积木打开。拖进技能后，直接在积木里改参数。</p>
+        <div class="blocks-workspace">
+          <details class="palette-fold" open>
+            <summary>积木列表</summary>
+            <div id="flow-palette" class="palette"></div>
+          </details>
+          <div class="blocks-work">
+            <div class="toolbar">
+              <input id="flow-title" value="迎宾" maxlength="40" />
+              <button type="button" id="flow-run">运行这个 Skill</button>
+              <button type="button" id="flow-export" class="ghost">打包成技能</button>
+              <label class="ghost file">导入技能包<input id="flow-import" type="file" accept=".zip,.json,application/zip,application/json" /></label>
+            </div>
+            <div id="flow-back" class="flow-back hidden">
+              <button type="button" id="flow-back-btn">返回项目</button>
+              <span>项目 / <strong id="flow-back-name"></strong></span>
+              <span class="hint">改完积木后点返回，写回这张卡片。</span>
+            </div>
+            <p id="flow-insert" class="hint">拖进技能后，直接在积木里改步数、角度、秒数或要说的话。也可以拖到缝里改位置。</p>
+            <div id="flow-steps" class="flow-board"></div>
+            <p id="flow-error" class="err"></p>
+            <pre id="pack-extra" class="pack-extra"></pre>
           </div>
-          <ol id="stack"></ol>
-          <div class="custom-box">
-            <h3>录制自定义动作组</h3>
-            <input id="group-name" placeholder="例如：超级欢迎" />
-            <p class="hint">先在程序里排好要包含的原子动作，再点保存。之后工具箱会出现这个方块。</p>
-            <button id="save-group">把当前程序存成动作组</button>
-            <div id="my-groups"></div>
+          <div class="blocks-meta">
+            <div>
+              <h3>画面</h3>
+              <img class="stage-view" alt="执行时的画面" />
+            </div>
           </div>
+        </div>
+      </div>
+      <div id="blocks-project" class="hidden">
+        <p class="hint">点一下卡片是选中，双击或点「编辑」进入里面的积木。右侧绿点拖到另一张卡片上，就是先后顺序。</p>
+        <div class="toolbar">
+          <input id="proj-name" value="科技展接待" maxlength="40" />
+          <button type="button" id="proj-new" class="ghost">新建</button>
+          <button type="button" id="proj-add" class="ghost">加一个 Skill</button>
+          <button type="button" id="proj-save" class="ghost">保存</button>
+          <select id="proj-open"></select>
+          <button type="button" id="proj-export" class="ghost">导出</button>
+          <label class="ghost file">导入项目包<input id="proj-import" type="file" accept=".zip,.json,application/zip,application/json" /></label>
+        </div>
+        <div class="proj-layout">
+          <div id="proj-skill-list" class="proj-list"></div>
+          <div class="proj-main">
+            <details class="proj-agent">
+              <summary>项目 Agent</summary>
+              <label class="field">项目目标<textarea id="proj-goal" rows="2" maxlength="300"></textarea></label>
+              <label class="field">调度规则<textarea id="proj-rules" rows="3" maxlength="500"></textarea></label>
+            </details>
+            <div class="proj-hscroll">
+              <div id="proj-canvas" class="canvas"></div>
+            </div>
+            <div id="proj-sheet"></div>
+          </div>
+          <aside class="proj-side">
+            <figure class="proj-cam-wrap">
+              <img class="stage-view proj-cam" alt="机器人头部摄像头" />
+              <figcaption>头部摄像头</figcaption>
+            </figure>
+            <h3>AI 助手</h3>
+            <textarea id="proj-ai-text" rows="3" placeholder="描述想创建或修改的内容…"></textarea>
+            <p><button type="button" id="proj-ai-send">发送</button></p>
+            <p id="proj-ai-note" class="hint"></p>
+            <h3>对话测试</h3>
+            <label class="check"><input id="proj-use-llm" type="checkbox" checked /> 用大模型选 Skill，失败时改用关键词</label>
+            <div id="proj-log" class="chat"></div>
+            <div class="talk">
+              <input id="proj-utter" placeholder="扮演访客说话" />
+              <button type="button" id="proj-send">发送</button>
+            </div>
+            <p class="hint">点亮一张卡片后，点「运行这个 Skill」只做这一张。「运行项目」按箭头把每张 Skill 依次做完。上一条没停完时，再点不会排队。</p>
+            <p id="proj-status" class="hint"></p>
+            <ol id="proj-mini"></ol>
+            <button type="button" id="proj-play">运行这个 Skill</button>
+            <button type="button" id="proj-run" class="ghost">运行项目</button>
+          </aside>
         </div>
       </div>
     </section>
 
     <section id="panel-skilllab" class="panel hidden wide">
-      <h2>技能封装实验室</h2>
-      <p class="hint">左边点积木，中间排流程，右边是真机画面。迎宾仍用「近距迎宾」，这里不另做一套。坐下、蹲下和带路动作都不在积木箱里。</p>
+      <h2>编排服务过程</h2>
+      <p class="hint">对应课程里的服务编排：几个小技能，加上「什么时候做哪个」。平台这一步目前不下载文件；把项目包、project.json，或带 skills 和 rules 的 JSON 导进来，会按同样的技能和规则列出来。</p>
+      <div class="toolbar">
+        <label class="ghost file">导入服务或项目<input id="service-import" type="file" accept=".zip,.json,.md,application/zip,application/json" /></label>
+      </div>
+      <p id="service-note" class="hint"></p>
+      <div id="service-preview" class="service-preview"></div>
+      <h3>单个小技能（可试跑）</h3>
       <div class="lab-grid">
         <aside class="palette" id="skill-palette"></aside>
         <div>
@@ -298,6 +361,8 @@
             <input id="skill-say-text" maxlength="40" placeholder="说一句，最多 40 字" />
             <button type="button" id="skill-say-add" class="ghost">加入这句话</button>
             <button type="button" id="skill-wait-add" class="ghost">加等待 1 秒</button>
+            <button type="button" id="skill-for-add" class="ghost">加循环 2 次</button>
+            <button type="button" id="skill-if-add" class="ghost">加判断</button>
           </div>
           <ol id="lab-skill-steps" class="flow"></ol>
           <p id="lab-skill-error" class="err"></p>
@@ -308,39 +373,11 @@
           <p class="hint">教师台把流程直接发给 R1。课程平台里的摆姿势和真物理仿真不在这一页。</p>
         </div>
       </div>
-      <h3>Skill 项目</h3>
-      <div class="toolbar">
-        <input id="proj-name" value="科技展接待" maxlength="40" />
-        <button type="button" id="proj-new" class="ghost">新建</button>
-        <button type="button" id="proj-add" class="ghost">加一个 Skill</button>
-        <button type="button" id="proj-save" class="ghost">保存</button>
-        <select id="proj-open"></select>
-        <button type="button" id="proj-export" class="ghost">导出</button>
-        <label class="ghost file">导入<input id="proj-import" type="file" accept=".json,application/json" /></label>
-      </div>
-      <div class="proj-layout">
-        <div id="proj-canvas" class="canvas"></div>
-        <aside>
-          <h3>AI 助手</h3>
-          <textarea id="proj-ai-text" rows="3" placeholder="描述想创建或修改的内容…"></textarea>
-          <p><button type="button" id="proj-ai-send">发送</button></p>
-          <p id="proj-ai-note" class="hint"></p>
-          <h3>对话测试</h3>
-          <label class="check"><input id="proj-use-llm" type="checkbox" checked /> 用大模型选 Skill，失败时改用关键词</label>
-          <div id="proj-log" class="chat"></div>
-          <div class="talk">
-            <input id="proj-utter" placeholder="扮演访客说话" />
-            <button type="button" id="proj-send">发送</button>
-          </div>
-          <p class="hint">选中的动作列在下面。点「发给机器人」才会动。</p>
-          <ol id="proj-mini"></ol>
-          <button type="button" id="proj-play" class="ghost">发给机器人</button>
-        </aside>
-      </div>
     </section>
 
     <section id="panel-python" class="panel hidden wide">
-      <h2>具身 Python 编程工作台</h2>
+      <h2>用 Python 写程序</h2>
+      <p class="hint">导入 .py，或技能包里的 skill.py，会在这个编辑器里按原文预览，再发给本机仿真或真机。</p>
       <div class="py-grid">
         <div>
           <div id="py-editor"></div>
@@ -356,6 +393,7 @@
         <button type="button" id="py-run">运行代码</button>
         <button type="button" id="py-stop" class="ghost">停止</button>
         <button type="button" id="py-reset" class="ghost">复位</button>
+        <label class="ghost file">导入 .py 或技能包<input id="py-import" type="file" accept=".py,.zip,text/x-python,application/zip" /></label>
       </div>
       <p id="py-fallback" class="hint hidden"></p>
       <h3>执行日志</h3>
@@ -364,6 +402,7 @@
 
     <section id="panel-llmskill" class="panel hidden wide">
       <h2>写大模型技能</h2>
+      <p class="hint">和平台三步一样：选工具并看说明、写 name / description / 步骤、用一个情况试 SKIP 或 CALL。CALL 校验通过后才发给机器人，并可下载 SKILL.md。</p>
       <div class="wizard">
         <div>
           <h3>① 选工具</h3>
@@ -375,6 +414,7 @@
           <label class="field">description<textarea id="llm-desc" rows="2"></textarea></label>
           <label class="field">说明书正文<textarea id="llm-body" rows="8"></textarea></label>
           <button type="button" id="llm-step-3">下一步：交给大模型试</button>
+          <ul id="llm-hints" class="hint"></ul>
         </div>
         <div id="llm-pane-3" class="hidden">
           <h3>③ 点一个情况</h3>
@@ -383,19 +423,20 @@
           <div class="toolbar">
             <button type="button" id="llm-run">把 CALL 发给机器人</button>
             <button type="button" id="llm-download" class="ghost">下载 SKILL.md</button>
+          <label class="ghost file">导入 SKILL.md<input id="llm-import" type="file" accept=".md,.zip,text/markdown,application/zip" /></label>
           </div>
         </div>
       </div>
     </section>
 
     <section id="panel-stereo" class="panel hidden wide">
-      <h2>左右眼试看</h2>
-      <p class="hint">这一页嵌的是原来的双目试看。它走 Orin 上的左右眼，不走教师台的 video_hub，两套不要同时开。先在终端运行 <code>R1_STEREO_PORT=8766 python scripts/r1_stereo_preview.py</code>。学生控制也占用 8766 时，把端口改成 8776。</p>
+      <h2>双目立体视觉</h2>
+      <p class="hint">这一页看头部左眼、右眼和本机算出的视差。它走 Orin 上的左右眼，不走教师台的 video_hub，两套不要同时开。先在终端运行 <code>R1_STEREO_PORT=8766 python scripts/r1_stereo_preview.py</code>。学生控制也占用 8766 时，把端口改成 8776。</p>
       <div class="toolbar">
         <label>端口 <input id="stereo-port" value="8766" style="width:6em" /></label>
         <button type="button" id="stereo-open" class="ghost">重新连接</button>
       </div>
-      <iframe id="stereo-frame" title="左右眼试看"></iframe>
+      <iframe id="stereo-frame" title="双目立体视觉"></iframe>
     </section>
 
     <details id="campus-api" class="panel hidden">
@@ -438,11 +479,13 @@
   <footer>
     教师电脑本地控制 · 物理急停优先 · 不要把 R1 接到教学平台公网
   </footer>
-  <script src="/static/app.js"></script>
-  <script src="/static/lab.js?v=8"></script>
+  <script src="/static/flow.js?v=11"></script>
+  <script src="/static/app.js?v=4"></script>
+  <script src="/static/lab.js?v=18"></script>
+  <script src="/static/preview.js?v=2"></script>
   <script>
     if (!window.__labBooted) {
-      fetch("/static/lab.js?v=8").then((res) => res.text()).then((src) => {
+        fetch("/static/lab.js?v=18").then((res) => res.text()).then((src) => {
         if (!window.__labBooted) (0, eval)(src);
       });
     }

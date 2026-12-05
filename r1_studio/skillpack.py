@@ -26,6 +26,8 @@ MAX_NEST = 3
 BUILTIN_ACTIONS: dict[str, str | None] = {
     "walk_forward": "move_forward_slow",
     "walk_back": "move_backward_slow",
+    "side_left": "move_left_slow",
+    "side_right": "move_right_slow",
     "turn_left": "turn_left",
     "turn_right": "turn_right",
     "stand": "ready_pose",
@@ -33,11 +35,22 @@ BUILTIN_ACTIONS: dict[str, str | None] = {
     "crouch": None,
     "toss": "cheer_both",
     "wave": "wave_right",
+    "wave_left": "wave_left",
     "raise_hand": "raise_hand_right",
     "salute": "salute_right",
     "nod": "nod",
     "shake_head": "shake_head",
     "stretch": "stretch",
+    "point_left": "point_left",
+    "point_right": "point_right",
+    "present_left": "present_left",
+    "present_right": "present_right",
+    "come_here": "come_here",
+    "open_arms": "open_arms",
+    "hands_forward": "hands_forward",
+    "clap": "clap",
+    "look_left": "look",
+    "look_right": "look_right",
 }
 
 BUILTIN_LABELS = {
@@ -55,17 +68,32 @@ BUILTIN_LABELS = {
     "nod": "点头",
     "shake_head": "摇头",
     "stretch": "伸懒腰",
+    "side_left": "左移",
+    "side_right": "右移",
+    "wave_left": "左手招手",
+    "point_left": "向左指",
+    "point_right": "向右指",
+    "present_left": "这边请（左）",
+    "present_right": "这边请（右）",
+    "come_here": "请过来",
+    "open_arms": "张开双臂",
+    "hands_forward": "双手向前",
+    "clap": "鼓掌",
+    "look_left": "向左看",
+    "look_right": "向右看",
 }
 
-PYTHON_GUIDE = """# 可组合以下指令。注释不会执行。
+PYTHON_GUIDE = """# 和课程平台同一套教学指令。循环、变量由页面里的 Python 先展开成 robot 调用。
 # robot.stand()
-# robot.sit()          # 真机不执行坐下
+# robot.sit()              # 本机不执行坐下、蹲下，技能包里可以保留
 # robot.move(vx=0.2, seconds=2)
 # robot.turn(degrees=90)   # 正数左转，负数右转
 # robot.wave(times=2)
 # robot.raise_hand()
 # robot.salute()
 # robot.nod(times=2)
+# robot.say("你好")        # 教师台多出来的：说话
+# robot.wait(seconds=1)    # 教师台多出来的：等待
 # robot.stop()
 """
 
@@ -88,7 +116,7 @@ def _count(steps: list) -> int:
 def _unit(action_id: str, source: str) -> str:
     if source == "custom":
         return "次"
-    if action_id in ("walk_forward", "walk_back"):
+    if action_id in ("walk_forward", "walk_back", "side_left", "side_right"):
         return "步"
     if action_id in ("turn_left", "turn_right"):
         return "度"
@@ -102,7 +130,7 @@ def _check_amount(action_id: str, source: str, amount: float) -> float:
         if int(amount) != amount or not 1 <= int(amount) <= 5:
             raise SkillError("自己录的动作只能重复 1～5 次。")
         return float(int(amount))
-    if action_id in ("walk_forward", "walk_back"):
+    if action_id in ("walk_forward", "walk_back", "side_left", "side_right"):
         if int(amount) != amount or not 1 <= int(amount) <= 10:
             raise SkillError("前进和后退是 1～10 步。")
         return float(int(amount))
@@ -179,7 +207,7 @@ def _hold_ready(seconds: float) -> list[dict]:
 
 
 def expand_workflow(steps: list, groups: Mapping[str, dict], catalog: Catalog) -> list[dict]:
-    """展开成可执行步骤。遇到 if 直接拒绝，避免在真机上猜条件。"""
+    """展开成可执行步骤。if 只走学生拨定的 simBranch，不在真机上猜条件。"""
     validate_workflow(steps, groups)
     planned: list[dict] = []
 
@@ -187,7 +215,14 @@ def expand_workflow(steps: list, groups: Mapping[str, dict], catalog: Catalog) -
         for step in items:
             kind = step.get("kind")
             if kind == "if":
-                raise SkillError("真机不判断 if 条件。请去掉判断后再运行；导出的技能包仍会保留 if。")
+                branch = step.get("simBranch") or step.get("sim_branch")
+                if branch == "then":
+                    walk(step.get("then") or [])
+                elif branch == "else":
+                    walk(step.get("else") or [])
+                else:
+                    raise SkillError("判断要先选定试跑走「成立」或「否则」。导出的技能包仍会保留两边。")
+                continue
             if kind == "wait":
                 planned.append({"kind": "wait", "seconds": float(step["seconds"])})
                 continue
@@ -217,7 +252,7 @@ def expand_workflow(steps: list, groups: Mapping[str, dict], catalog: Catalog) -
                 planned.append({"kind": "catalog", "action": catalog.actions[mapped]})
                 planned.extend(_hold_ready(amount))
                 continue
-            if action_id in ("walk_forward", "walk_back"):
+            if action_id in ("walk_forward", "walk_back", "side_left", "side_right"):
                 atom = catalog.actions[mapped]
                 for _ in range(int(amount)):
                     planned.append({"kind": "catalog", "action": atom})
